@@ -39,10 +39,7 @@ describe("image storage retention", () => {
     });
 
     test("reuses metadata without changing the existing key", () => {
-        const reused = reuseStoredImageMetadata(
-            { dataUrl: "blob:http://local/image", storageKey: "image:existing", width: 10, height: 20, bytes: 30, mimeType: "image/png" },
-            "blob:http://local/image",
-        );
+        const reused = reuseStoredImageMetadata({ dataUrl: "blob:http://local/image", storageKey: "image:existing", width: 10, height: 20, bytes: 30, mimeType: "image/png" }, "blob:http://local/image");
 
         expect(reused).toEqual({ url: "blob:http://local/image", storageKey: "image:existing", width: 10, height: 20, bytes: 30, mimeType: "image/png" });
     });

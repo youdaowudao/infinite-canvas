@@ -8,11 +8,7 @@ import { formatPromptDate, type Prompt } from "@/services/api/prompts";
 
 function PromptCover({ item }: { item: Prompt }) {
     if (item.coverUrl) return <img src={item.coverUrl} alt={item.title} className="aspect-[4/3] w-full object-cover" />;
-    return (
-        <div className="flex aspect-[4/3] w-full items-center justify-center bg-stone-100 p-5 text-center text-sm font-medium leading-6 text-stone-500 dark:bg-stone-900 dark:text-stone-400">
-            {item.title}
-        </div>
-    );
+    return <div className="flex aspect-[4/3] w-full items-center justify-center bg-stone-100 p-5 text-center text-sm font-medium leading-6 text-stone-500 dark:bg-stone-900 dark:text-stone-400">{item.title}</div>;
 }
 
 export function PromptCard({

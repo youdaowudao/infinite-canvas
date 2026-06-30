@@ -1,16 +1,14 @@
 import Link from "next/link";
 import { ArrowRight, BookOpen, ImagePlus, MessageSquareText, MousePointer2, Video } from "lucide-react";
 
-const sections = [
+import { ENABLE_VIDEO_FEATURES } from "@/constant/feature-flags";
+
+const allSections = [
     {
         id: "text-node",
         title: "文本节点",
         description: "文本节点用于保存提示词、草稿、说明文案和 AI 生成的文字结果。它既可以作为独立文本内容，也可以作为下游生成配置节点的输入。",
-        items: [
-            "双击文本节点内容区域，可以直接编辑节点里的文字。",
-            "选中文本节点后，点击顶部工具栏的“编辑文字”，进入文字编辑状态。",
-            "顶部工具栏的“缩小”和“放大”用于调整文本节点字号。",
-        ],
+        items: ["双击文本节点内容区域，可以直接编辑节点里的文字。", "选中文本节点后，点击顶部工具栏的“编辑文字”，进入文字编辑状态。", "顶部工具栏的“缩小”和“放大”用于调整文本节点字号。"],
         icon: MessageSquareText,
     },
     {
@@ -68,8 +66,15 @@ const sections = [
         icon: Video,
     },
 ];
+const sections = allSections.filter((section) => ENABLE_VIDEO_FEATURES || section.id !== "video-node");
 
-const workflow = ["新建文本节点，写入图片创作想法。", "打开文本节点下方对话框，让 AI 优化或扩写这段提示词。", "改写结果会生成到新的文本节点，保留原始文本方便对比。", "确认文本节点内容后，点击顶部工具栏“生图”。", "在自动创建的生成配置节点中继续调整图片参数或重新生成。"];
+const workflow = [
+    "新建文本节点，写入图片创作想法。",
+    "打开文本节点下方对话框，让 AI 优化或扩写这段提示词。",
+    "改写结果会生成到新的文本节点，保留原始文本方便对比。",
+    "确认文本节点内容后，点击顶部工具栏“生图”。",
+    "在自动创建的生成配置节点中继续调整图片参数或重新生成。",
+];
 
 export default function DocsPage() {
     return (
@@ -80,7 +85,11 @@ export default function DocsPage() {
                         <p className="text-xs font-medium uppercase tracking-[0.18em] text-stone-400">操作说明</p>
                         <nav className="mt-5 space-y-1">
                             {sections.map((section) => (
-                                <a key={section.id} href={`#${section.id}`} className="block rounded-md px-2 py-1.5 text-sm text-stone-500 transition hover:bg-stone-100 hover:text-stone-950 dark:text-stone-400 dark:hover:bg-stone-900 dark:hover:text-stone-100">
+                                <a
+                                    key={section.id}
+                                    href={`#${section.id}`}
+                                    className="block rounded-md px-2 py-1.5 text-sm text-stone-500 transition hover:bg-stone-100 hover:text-stone-950 dark:text-stone-400 dark:hover:bg-stone-900 dark:hover:text-stone-100"
+                                >
                                     {section.title}
                                 </a>
                             ))}
@@ -97,7 +106,9 @@ export default function DocsPage() {
                             <BookOpen className="size-5" />
                         </div>
                         <h1 className="max-w-3xl text-4xl font-semibold tracking-normal text-stone-950 sm:text-5xl dark:text-stone-100">画布节点操作手册</h1>
-                        <p className="mt-5 max-w-3xl text-base leading-8 text-stone-500 dark:text-stone-400">本文档记录画布节点的主要用途和操作流程，帮助你在站内完成文字、图片和视频节点的常用操作。</p>
+                        <p className="mt-5 max-w-3xl text-base leading-8 text-stone-500 dark:text-stone-400">
+                            {ENABLE_VIDEO_FEATURES ? "本文档记录画布节点的主要用途和操作流程，帮助你在站内完成文字、图片和视频节点的常用操作。" : "本文档记录画布节点的主要用途和操作流程，帮助你在站内完成文字和图片节点的常用操作。"}
+                        </p>
                         <div className="mt-8 flex flex-wrap gap-3">
                             <Link href="/canvas" className="inline-flex items-center gap-2 rounded-md bg-stone-950 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-stone-800 dark:bg-stone-100 dark:text-stone-950 dark:hover:bg-stone-300">
                                 打开我的画布

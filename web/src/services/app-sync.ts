@@ -5,6 +5,7 @@ import localforage from "localforage";
 import { getMediaBlob, resolveMediaUrl, setMediaBlob } from "@/services/file-storage";
 import { getImageBlob, resolveImageUrl, setImageBlob } from "@/services/image-storage";
 import { downloadWebdavFile, uploadWebdavFile, WEBDAV_MANIFEST_FILE_NAME } from "@/services/webdav-sync";
+import { ENABLE_VIDEO_FEATURES } from "@/constant/feature-flags";
 import type { Asset } from "@/stores/use-asset-store";
 import { useAssetStore } from "@/stores/use-asset-store";
 import type { WebdavSyncConfig } from "@/stores/use-config-store";
@@ -86,6 +87,17 @@ export async function syncAppDataToWebdav(config: WebdavSyncConfig, onProgress?:
     emitProgress(onProgress, { stage: "等待本地数据加载" });
     await Promise.all([waitForHydration(useCanvasStore), waitForHydration(useAssetStore)]);
 
+    const videoSync = ENABLE_VIDEO_FEATURES
+        ? syncDomain<LogDomainData>(config, onProgress, {
+              key: "video-workbench",
+              label: "视频创作台",
+              emptyData: { logs: [] },
+              localData: async () => ({ logs: await readStoredLogs(videoLogStore) }),
+              mergeData: (local, remote) => ({ logs: mergeById(local.logs, remote.logs, "createdAt") }),
+              applyData: async (data) => replaceStoredLogs(videoLogStore, data.logs),
+          })
+        : emptySyncDomainResult<LogDomainData>({ logs: [] });
+
     const [canvas, assets, imageLogs, videoLogs] = await Promise.all([
         syncDomain<CanvasDomainData>(config, onProgress, {
             key: "canvas",
@@ -111,14 +123,7 @@ export async function syncAppDataToWebdav(config: WebdavSyncConfig, onProgress?:
             mergeData: (local, remote) => ({ logs: mergeById(local.logs, remote.logs, "createdAt") }),
             applyData: async (data) => replaceStoredLogs(imageLogStore, data.logs),
         }),
-        syncDomain<LogDomainData>(config, onProgress, {
-            key: "video-workbench",
-            label: "视频创作台",
-            emptyData: { logs: [] },
-            localData: async () => ({ logs: await readStoredLogs(videoLogStore) }),
-            mergeData: (local, remote) => ({ logs: mergeById(local.logs, remote.logs, "createdAt") }),
-            applyData: async (data) => replaceStoredLogs(videoLogStore, data.logs),
-        }),
+        videoSync,
     ]);
 
     const result = {
@@ -135,6 +140,10 @@ export async function syncAppDataToWebdav(config: WebdavSyncConfig, onProgress?:
     };
     emitProgress(onProgress, { stage: "同步完成", status: "success" });
     return result;
+}
+
+function emptySyncDomainResult<T>(data: T): SyncDomainResult<T> {
+    return { data, mergedRemote: false, files: 0, manifestBytes: 0, uploadedFiles: 0, uploadedBytes: 0 };
 }
 
 async function syncDomain<T>(config: WebdavSyncConfig, onProgress: AppSyncProgress | undefined, options: SyncDomainOptions<T>): Promise<SyncDomainResult<T>> {

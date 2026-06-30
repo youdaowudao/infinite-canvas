@@ -64,10 +64,13 @@ describe("prompt library", () => {
     });
 
     test("localizes cover and preview image URLs when downloaded assets exist", () => {
-        const localized = localizePromptAssetUrls(prompts[0], new Map([
-            ["https://example.com/product.png", "/prompt-assets/image-1/product.png"],
-            ["https://example.com/detail.png", "/prompt-assets/image-1/detail.png"],
-        ]));
+        const localized = localizePromptAssetUrls(
+            prompts[0],
+            new Map([
+                ["https://example.com/product.png", "/prompt-assets/image-1/product.png"],
+                ["https://example.com/detail.png", "/prompt-assets/image-1/detail.png"],
+            ]),
+        );
 
         expect(localized.coverUrl).toBe("/prompt-assets/image-1/product.png");
         expect(localized.preview).toBe("![](/prompt-assets/image-1/product.png)\n\n![](/prompt-assets/image-1/detail.png)");

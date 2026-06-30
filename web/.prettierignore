@@ -4,6 +4,10 @@ dist
 build
 coverage
 bun.lock
+.playwright-cli/
+tmp/
+docs/superpowers/plans/
+src/prompt-snapshot.json
 *.log
 *.ico
 *.png
