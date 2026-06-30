@@ -8,3 +8,6 @@ data/
 *.tsbuildinfo
 .DS_Store
 .idea
+web/.playwright-cli/
+web/tmp/generated-images/
+web/tmp/recovered-local-images/

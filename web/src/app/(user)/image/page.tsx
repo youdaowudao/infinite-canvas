@@ -12,6 +12,7 @@ import { PromptSelectDialog } from "@/components/prompts/prompt-select-dialog";
 import { AssetPickerModal, type InsertAssetPayload } from "@/app/(user)/canvas/components/asset-picker-modal";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
+import { getImageResultViewState, hasSuccessfulImageResult } from "@/lib/image-result-state";
 import { modelOptionLabel, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { nanoid } from "nanoid";
@@ -285,6 +286,7 @@ export default function ImagePage() {
     const runGenerationSlot = async (index: number, snapshot: { text: string; config: AiConfig; references: ReferenceImage[] }) => {
         const itemStartedAt = performance.now();
         try {
+            logImageGenerationDebug("start", snapshot);
             const result = snapshot.references.length ? await requestEdit(snapshot.config, snapshot.text, snapshot.references) : await requestGeneration(snapshot.config, snapshot.text);
             const image = result[0];
             if (!image) throw new Error("接口没有返回图片");
@@ -293,6 +295,7 @@ export default function ImagePage() {
             setResults((value) => updateResultAt(value, index, { status: "success", image: nextImage }));
             return nextImage;
         } catch (error) {
+            logImageGenerationDebug("error", snapshot, error);
             setResults((value) => updateResultAt(value, index, { status: "failed", error: error instanceof Error ? error.message : "生成失败" }));
             throw error;
         }
@@ -424,15 +427,9 @@ export default function ImagePage() {
                         </div>
                         {results.length ? (
                             <div className="grid gap-4 sm:grid-cols-2 2xl:grid-cols-3">
-                                {results.map((result, index) =>
-                                    result.status === "success" && result.image ? (
-                                        <ResultImageCard key={result.id} image={result.image} index={index} onEdit={addResultToReferences} onDownload={downloadImage} onSaveAsset={saveResultToAssets} />
-                                    ) : result.status === "failed" ? (
-                                        <FailedImageCard key={result.id} error={result.error || "生成失败"} onRetry={() => retryResult(index)} />
-                                    ) : (
-                                        <PendingImageCard key={result.id} />
-                                    ),
-                                )}
+                                {results.map((result, index) => (
+                                    <ImageResultCard key={result.id} result={result} index={index} onEdit={addResultToReferences} onDownload={downloadImage} onRetry={() => retryResult(index)} onSaveAsset={saveResultToAssets} />
+                                ))}
                             </div>
                         ) : (
                             <div className="flex min-h-[320px] flex-col items-center justify-center rounded-lg border border-dashed border-stone-300 text-center dark:border-stone-700 lg:min-h-[560px]">
@@ -493,6 +490,27 @@ function GenerationSettings({ config, model, updateConfig, openConfigDialog }: {
             </div>
         </>
     );
+}
+
+function ImageResultCard({
+    result,
+    index,
+    onEdit,
+    onDownload,
+    onRetry,
+    onSaveAsset,
+}: {
+    result: GenerationResult;
+    index: number;
+    onEdit: (image: GeneratedImage, index: number) => void;
+    onDownload: (image: GeneratedImage, index: number) => void;
+    onRetry: () => void;
+    onSaveAsset: (image: GeneratedImage, index: number) => void;
+}) {
+    const viewState = getImageResultViewState(result);
+    if (viewState === "pending") return <PendingImageCard />;
+    if (hasSuccessfulImageResult(result)) return <ResultImageCard image={result.image} index={index} onEdit={onEdit} onDownload={onDownload} onSaveAsset={onSaveAsset} />;
+    return <FailedImageCard error={result.error || "图片文件已丢失或无法读取"} onRetry={onRetry} />;
 }
 
 function ResultImageCard({
@@ -752,6 +770,19 @@ function normalizeLogConfig(log: Partial<GenerationLog>): GenerationLogConfig {
         size: log.config?.size || log.size || "",
         count: log.config?.count || String(log.imageCount || log.successCount || 1),
     };
+}
+
+function logImageGenerationDebug(stage: "start" | "error", snapshot: { config: AiConfig; references: ReferenceImage[] }, error?: unknown) {
+    if (process.env.NODE_ENV === "production") return;
+    const channel = snapshot.config.channels.find((item) => item.models.includes(snapshot.config.model)) || snapshot.config.channels[0];
+    console.info("[image-generation]", {
+        stage,
+        model: snapshot.config.model,
+        baseUrl: channel?.baseUrl || snapshot.config.baseUrl,
+        apiFormat: channel?.apiFormat || snapshot.config.apiFormat,
+        references: snapshot.references.length,
+        error: error instanceof Error ? error.message : error ? String(error) : undefined,
+    });
 }
 
 function moveListItem<T>(items: T[], index: number, offset: number) {

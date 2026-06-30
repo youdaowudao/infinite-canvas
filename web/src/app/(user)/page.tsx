@@ -29,8 +29,8 @@ export default function IndexPage() {
     const [previewOpen, setPreviewOpen] = useState(false);
 
     useEffect(() => {
-        void fetchPrompts({ pageSize: 12 })
-            .then((data) => setPromptShowcase(data.items))
+        void fetchPrompts({ category: "davidwu-gpt-image2-prompts", pageSize: 12 })
+            .then((data) => setPromptShowcase(data.items.filter((item) => item.coverUrl).slice(0, 12)))
             .catch((error) => message.error(error instanceof Error ? error.message : "获取提示词失败"));
     }, [message]);
 

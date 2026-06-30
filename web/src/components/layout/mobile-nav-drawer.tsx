@@ -2,6 +2,7 @@
 
 import { Drawer } from "antd";
 import Link from "next/link";
+import { ArrowUpRight } from "lucide-react";
 
 import { navigationTools, type NavigationToolSlug } from "@/constant/navigation-tools";
 import { cn } from "@/lib/utils";
@@ -16,6 +17,14 @@ export function MobileNavDrawer({ open, activeToolSlug, onClose }: MobileNavDraw
     return (
         <Drawer title="导航" placement="left" size={280} open={open} onClose={onClose} className="md:hidden">
             <div className="space-y-1">
+                <a
+                    href="https://www.usegoodai.com/dashboard"
+                    onClick={onClose}
+                    className="flex items-center gap-3 rounded-lg px-3 py-3 text-base text-stone-600 transition hover:bg-stone-100 hover:text-stone-950 dark:text-stone-300 dark:hover:bg-stone-800 dark:hover:text-stone-100"
+                >
+                    <ArrowUpRight className="size-5" />
+                    <span>返回主站</span>
+                </a>
                 {navigationTools.map((tool) => {
                     const Icon = tool.icon;
                     const active = tool.slug === activeToolSlug;

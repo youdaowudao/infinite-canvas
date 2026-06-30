@@ -373,9 +373,33 @@ function uniqueModelOptions(models: string[]) {
 export function buildApiUrl(baseUrl: string, path: string) {
     let normalizedBaseUrl = baseUrl.trim().replace(/\/+$/, "");
     normalizedBaseUrl = normalizeArkPlanBaseUrl(normalizedBaseUrl);
+    normalizedBaseUrl = normalizeOpenAiCompatibleBaseUrl(normalizedBaseUrl);
     const lowerBaseUrl = normalizedBaseUrl.toLowerCase();
     const apiBaseUrl = lowerBaseUrl.endsWith("/v1") || lowerBaseUrl.endsWith("/api/v3") || lowerBaseUrl.endsWith("/api/plan/v3") ? normalizedBaseUrl : `${normalizedBaseUrl}/v1`;
     return `${apiBaseUrl}${path}`;
+}
+
+/**
+ * 兼容用户把 Base URL 填成具体 endpoint 的情况，例如 `/v1/models`。
+ * 前端内部会自行拼接 `/models`、`/responses` 等路径，这里需要先回退到 API 根路径。
+ */
+function normalizeOpenAiCompatibleBaseUrl(baseUrl: string) {
+    const lowerBaseUrl = baseUrl.toLowerCase();
+    const endpointSuffixes = [
+        "/models",
+        "/chat/completions",
+        "/responses",
+        "/images/generations",
+        "/audio/speech",
+        "/audio/transcriptions",
+        "/videos",
+    ];
+
+    for (const suffix of endpointSuffixes) {
+        if (lowerBaseUrl.endsWith(suffix)) return baseUrl.slice(0, baseUrl.length - suffix.length);
+    }
+
+    return baseUrl;
 }
 
 function normalizeArkPlanBaseUrl(baseUrl: string) {

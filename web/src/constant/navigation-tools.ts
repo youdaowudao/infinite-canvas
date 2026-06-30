@@ -1,6 +1,8 @@
-import { FileText, ImagePlus, Images, Maximize2, Video } from "lucide-react";
+import { BookOpen, FileText, ImagePlus, Images, Maximize2, Video } from "lucide-react";
 
-export const navigationTools = [
+import { ENABLE_VIDEO_FEATURES } from "@/constant/feature-flags";
+
+const allNavigationTools = [
     {
         slug: "canvas",
         label: "我的画布",
@@ -26,6 +28,13 @@ export const navigationTools = [
         label: "我的素材",
         icon: Images,
     },
+    {
+        slug: "docs",
+        label: "操作说明",
+        icon: BookOpen,
+    },
 ] as const;
 
-export type NavigationToolSlug = (typeof navigationTools)[number]["slug"];
+export const navigationTools = allNavigationTools.filter((tool) => ENABLE_VIDEO_FEATURES || tool.slug !== "video");
+
+export type NavigationToolSlug = (typeof allNavigationTools)[number]["slug"];

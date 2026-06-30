@@ -15,6 +15,7 @@ export type UploadedImage = {
 };
 
 const store = localforage.createInstance({ name: "infinite-canvas", storeName: "image_files" });
+const imageLogStore = localforage.createInstance({ name: "infinite-canvas", storeName: "image_generation_logs" });
 const objectUrls = new Map<string, string>();
 
 export async function uploadImage(input: string | Blob): Promise<UploadedImage> {
@@ -67,7 +68,7 @@ export async function deleteStoredImages(keys: Iterable<string>) {
 }
 
 export async function cleanupUnusedImages(usedData: unknown) {
-    const usedKeys = collectImageStorageKeys(usedData);
+    const usedKeys = collectImageCleanupStorageKeys(usedData, await readImageGenerationLogs());
     const unused: string[] = [];
     await store.iterate((_value, key) => {
         if (!usedKeys.has(key)) unused.push(key);
@@ -75,11 +76,31 @@ export async function cleanupUnusedImages(usedData: unknown) {
     await deleteStoredImages(unused);
 }
 
+/**
+ * 汇总图片清理时必须保留的 `storageKey`。
+ *
+ * 生图历史记录的图片正文保存在 `image_files`，日志里只保留 `storageKey`；如果清理只看画布
+ * 和素材，会把仍可从历史记录打开的图片误删。
+ */
+export function collectImageCleanupStorageKeys(usedData: unknown, imageLogs: unknown[]) {
+    const keys = collectImageStorageKeys(usedData);
+    imageLogs.forEach((log) => collectImageStorageKeys(log, keys));
+    return keys;
+}
+
 export function collectImageStorageKeys(value: unknown, keys = new Set<string>()) {
     if (!value || typeof value !== "object") return keys;
     if ("storageKey" in value && typeof value.storageKey === "string" && value.storageKey.startsWith("image:")) keys.add(value.storageKey);
     Object.values(value).forEach((item) => (Array.isArray(item) ? item.forEach((child) => collectImageStorageKeys(child, keys)) : collectImageStorageKeys(item, keys)));
     return keys;
+}
+
+async function readImageGenerationLogs() {
+    const logs: unknown[] = [];
+    await imageLogStore.iterate((value) => {
+        if (value && typeof value === "object") logs.push(value);
+    });
+    return logs;
 }
 
 function blobToDataUrl(blob: Blob) {

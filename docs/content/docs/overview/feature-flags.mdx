@@ -1,0 +1,51 @@
+---
+title: 功能开关
+description: 当前项目的临时产品能力开关说明
+---
+
+# 功能开关
+
+当前项目通过 `web/src/constant/feature-flags.ts` 管理少量临时产品开关。
+
+## ENABLE_VIDEO_FEATURES
+
+`ENABLE_VIDEO_FEATURES` 用于控制视频能力是否展示给用户。
+
+当前值：
+
+```ts
+export const ENABLE_VIDEO_FEATURES = false;
+```
+
+关闭后会影响：
+
+- 顶部导航、移动导航和首页工作台入口不再显示“视频创作台”。
+- 提示词库服务端返回前会过滤视频向提示词，例如包含 `video`、`sora`、`veo`、`seedance`、`kling`、`hailuo`、`runway`、`pika` 或“视频”的条目。
+
+关闭后不会影响：
+
+- 不删除 `video` 页面代码。
+- 不删除视频 API、视频节点、视频模型配置和已有数据结构。
+- 不阻止未来从上游合并视频相关实现。
+
+后续如果上游视频能力可用，把开关改回：
+
+```ts
+export const ENABLE_VIDEO_FEATURES = true;
+```
+
+然后检查导航、提示词库和视频创作台是否恢复展示。
+
+## 第三方提示词仓库
+
+当前提示词库仍保留图片提示词仓库同步逻辑：
+
+| 地址 | 状态 |
+| --- | --- |
+| https://github.com/EvoLinkAI/awesome-gpt-image-2-API-and-Prompts | 已实现同步逻辑 |
+| https://github.com/ZeroLu/awesome-gpt-image | 已实现同步逻辑 |
+| https://github.com/ImgEdify/Awesome-GPT4o-Image-Prompts | 已实现同步逻辑 |
+| https://github.com/YouMind-OpenLab/awesome-gpt-image-2 | 已实现同步逻辑 |
+| https://github.com/YouMind-OpenLab/awesome-nano-banana-pro-prompts | 已实现同步逻辑 |
+| https://github.com/davidwuw0811-boop/awesome-gpt-image2-prompts | 已实现同步逻辑 |
+

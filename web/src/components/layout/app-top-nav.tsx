@@ -1,6 +1,6 @@
 "use client";
 
-import { Menu } from "lucide-react";
+import { ArrowUpRight, Menu } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
@@ -24,6 +24,14 @@ export function AppTopNav() {
                 <header className="sticky top-0 z-20 h-16 shrink-0 border-b border-stone-200 bg-background/90 backdrop-blur-xl dark:border-stone-800">
                     <div className="mx-auto flex h-full max-w-7xl items-stretch justify-between gap-5 px-6">
                         <div className="flex min-w-0 items-center">
+                            <a
+                                href="https://www.usegoodai.com/dashboard"
+                                className="mr-5 hidden h-full shrink-0 items-center gap-1.5 text-sm font-medium text-stone-500 transition hover:text-stone-950 sm:flex dark:text-stone-400 dark:hover:text-stone-100"
+                            >
+                                <span>返回主站</span>
+                                <ArrowUpRight className="size-3.5" />
+                            </a>
+
                             <Link href="/" className="flex h-full shrink-0 items-center gap-2 text-sm font-semibold leading-none tracking-tight text-stone-950 transition hover:text-stone-600 dark:text-stone-100 dark:hover:text-stone-300">
                                 <span
                                     className="size-5 shrink-0 bg-current"
