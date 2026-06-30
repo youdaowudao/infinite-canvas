@@ -59,7 +59,8 @@ export type WebdavSyncConfig = {
 export const CONFIG_STORE_KEY = "infinite-canvas:ai_config_store";
 export type ModelCapability = "image" | "video" | "text" | "audio";
 const CHANNEL_MODEL_SEPARATOR = "::";
-const OPENAI_BASE_URL = "https://api.openai.com";
+const LEGACY_OPENAI_BASE_URL = "https://api.openai.com";
+const OPENAI_BASE_URL = "https://api.usegoodai.com";
 const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com";
 
 export const defaultConfig: AiConfig = {
@@ -217,7 +218,8 @@ export const useConfigStore = create<ConfigStore>()(
                 const persistedWebdav = (persistedState.webdav || {}) as Partial<WebdavSyncConfig>;
                 const config = { ...defaultConfig, ...persistedConfig };
                 if (!Array.isArray(persistedConfig.channels)) config.channels = [];
-                const channels = normalizeChannels(config);
+                const apiFormat = normalizeApiFormat(config.apiFormat);
+                const channels = normalizeChannels({ ...config, apiFormat, baseUrl: normalizeDefaultBaseUrl(config.baseUrl, apiFormat) });
                 const models = modelOptionsFromChannels(channels);
                 return {
                     ...current,
@@ -225,7 +227,8 @@ export const useConfigStore = create<ConfigStore>()(
                     config: {
                         ...config,
                         channelMode: "local",
-                        apiFormat: normalizeApiFormat(config.apiFormat),
+                        baseUrl: normalizeDefaultBaseUrl(config.baseUrl, apiFormat),
+                        apiFormat,
                         channels,
                         models,
                         imageModel: normalizeModelOptionValue(config.imageModel || config.model, channels),
@@ -269,7 +272,7 @@ export function createModelChannel(channel?: Partial<ModelChannel>): ModelChanne
     return {
         id: channel?.id?.trim() || nanoid(),
         name: channel?.name?.trim() || "新渠道",
-        baseUrl: channel?.baseUrl?.trim() || defaultBaseUrlForApiFormat(apiFormat),
+        baseUrl: normalizeDefaultBaseUrl(channel?.baseUrl?.trim() || defaultBaseUrlForApiFormat(apiFormat), apiFormat),
         apiKey: channel?.apiKey || "",
         apiFormat,
         models: uniqueRawModels(channel?.models || []),
@@ -362,6 +365,11 @@ function normalizeChannels(config: AiConfig) {
 
 export function defaultBaseUrlForApiFormat(apiFormat: ApiCallFormat) {
     return apiFormat === "gemini" ? GEMINI_BASE_URL : OPENAI_BASE_URL;
+}
+
+function normalizeDefaultBaseUrl(baseUrl: string, apiFormat: ApiCallFormat) {
+    const normalized = baseUrl.trim().replace(/\/+$/, "");
+    return apiFormat === "openai" && (normalized === LEGACY_OPENAI_BASE_URL || normalized === `${LEGACY_OPENAI_BASE_URL}/v1`) ? OPENAI_BASE_URL : baseUrl;
 }
 
 function normalizeApiFormat(apiFormat: unknown): ApiCallFormat {

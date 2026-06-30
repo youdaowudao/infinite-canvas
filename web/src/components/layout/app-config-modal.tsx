@@ -298,7 +298,7 @@ export function AppConfigModal() {
                                                     <Input
                                                         value={channel.baseUrl}
                                                         onChange={(event) => updateChannel(channel.id, { baseUrl: event.target.value })}
-                                                        placeholder={channel.apiFormat === "gemini" ? "例如 https://generativelanguage.googleapis.com" : "例如 https://api.openai.com 或你的中转 API 根地址"}
+                                                        placeholder={channel.apiFormat === "gemini" ? "例如 https://generativelanguage.googleapis.com" : "例如 https://api.usegoodai.com 或你的中转 API 根地址"}
                                                     />
                                                 </Form.Item>
                                                 <div className="-mt-2 text-xs text-stone-500 md:col-span-2">填写 API 根地址，不要填写 `/models`、`/chat/completions` 这类具体接口路径；系统会自动补全所需 endpoint。</div>
