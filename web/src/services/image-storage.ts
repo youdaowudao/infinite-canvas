@@ -14,6 +14,21 @@ export type UploadedImage = {
     mimeType: string;
 };
 
+/**
+ * 可被写入或复用的本地图片输入。
+ *
+ * `storageKey` 指向当前 origin 的 `image_files` Blob；`dataUrl` 是当前页面可读取的图片地址。
+ * 两者同时存在且 Blob 仍存在时应复用原 key，避免历史记录、素材库和参考图产生重复副本。
+ */
+export type StoredImageInput = {
+    dataUrl?: string | null;
+    storageKey?: string | null;
+    width?: number;
+    height?: number;
+    bytes?: number;
+    mimeType?: string;
+};
+
 const store = localforage.createInstance({ name: "infinite-canvas", storeName: "image_files" });
 const imageLogStore = localforage.createInstance({ name: "infinite-canvas", storeName: "image_generation_logs" });
 const objectUrls = new Map<string, string>();
@@ -26,6 +41,44 @@ export async function uploadImage(input: string | Blob): Promise<UploadedImage> 
     objectUrls.set(storageKey, url);
     const meta = await readImageMeta(url);
     return { url, storageKey, width: meta.width, height: meta.height, bytes: blob.size, mimeType: blob.type || meta.mimeType };
+}
+
+/**
+ * 确保图片已经写入本地 `image_files`，并优先复用仍然有效的 `storageKey`。
+ *
+ * 如果 key 指向的 Blob 已丢失但 `dataUrl` 仍可读取，会重新保存生成新 key；如果两者都不可用，
+ * 调用方应把结果视为本地文件缺失，而不是继续渲染空地址。
+ */
+export async function ensureStoredImage(image: StoredImageInput): Promise<UploadedImage> {
+    const storageKey = image.storageKey || "";
+    const blob = storageKey ? await getImageBlob(storageKey) : null;
+    if (shouldReuseStoredImage(image, Boolean(blob))) {
+        const url = await resolveImageUrl(storageKey, image.dataUrl || "");
+        if (url) return reuseStoredImageMetadata(image, url);
+    }
+    if (!image.dataUrl?.trim()) throw new Error("图片文件已丢失或无法读取");
+    return uploadImage(image.dataUrl);
+}
+
+/**
+ * 判断当前图片是否可以安全复用原有 `storageKey`。
+ */
+export function shouldReuseStoredImage(image: StoredImageInput, blobExists: boolean) {
+    return Boolean(image.storageKey && blobExists && typeof image.dataUrl === "string" && image.dataUrl.trim());
+}
+
+/**
+ * 用已有 `storageKey` 组装上传结果元数据，不产生新的 Blob 副本。
+ */
+export function reuseStoredImageMetadata(image: StoredImageInput, url: string): UploadedImage {
+    return {
+        url,
+        storageKey: image.storageKey || "",
+        width: image.width || 0,
+        height: image.height || 0,
+        bytes: image.bytes || 0,
+        mimeType: image.mimeType || "image/png",
+    };
 }
 
 export async function resolveImageUrl(storageKey?: string, fallback = "") {
