@@ -11,7 +11,7 @@ import { loadWorkspaceConfig } from "../stores/use-workspace-config-store";
 import { initializeStorageInspection } from "../services/storage-inspection/runtime";
 import { createBrowserStorageInspection } from "../services/storage-inspection/browser";
 
-export async function startBrowser() {
+export async function startBrowser(beforeWorkbench: () => Promise<void>) {
     await prepareBrowserStorage();
     const storage = createBrowserStorage();
     initializeStorage(storage);
@@ -20,12 +20,13 @@ export async function startBrowser() {
     await loadWorkspaceConfig();
     const { createBrowserNetwork } = await import("../services/network/browser");
     initializeNetwork(createBrowserNetwork());
-    // 模型脚本库在导入时读取存储，必须等存储初始化后再加载。
-    const { createBrowserModels } = await import("../services/api/models/browser");
     const { createBrowserChannels } = await import("../services/channels/browser");
     initializeChannels(createBrowserChannels());
     const { loadChannelConfig } = await import("../stores/use-config-store");
     await loadChannelConfig();
+    // 部分工作台模块在导入时开始读取作品与素材。
+    await beforeWorkbench();
+    const { createBrowserModels } = await import("../services/api/models/browser");
     initializeModels(createBrowserModels());
     const { createBrowserPlugins } = await import("../services/plugins/browser");
     initializePlugins(createBrowserPlugins());

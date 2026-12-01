@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type UIEvent } from "react";
 import { useNavigate } from "react-router-dom";
+import { USEGOODAI_CANVAS_NAME, USEGOODAI_LOGO } from "@workbench/constant/usegoodai";
+import { network } from "@workbench/services/network/runtime";
 import { motion } from "motion/react";
 import { Plus } from "lucide-react";
 import type { CanvasAssetInput } from "@infinite-canvas/plugin-sdk";
@@ -110,6 +112,10 @@ export default function HomePage() {
     return <main className="h-full overflow-y-auto bg-background bg-[radial-gradient(#e5e7eb_1px,transparent_1px)] [background-size:16px_16px] dark:bg-[radial-gradient(rgba(245,245,244,.16)_1px,transparent_1px)] text-foreground" onScroll={loadMorePrompts}>
         <div className="mx-auto w-full max-w-6xl px-6 pb-16 pt-12 sm:pt-16">
             <header className="text-center">
+                {network.kind === "browser" && <div className="mb-4 inline-flex items-center gap-2.5 text-sm font-semibold tracking-tight text-foreground">
+                    <img src={USEGOODAI_LOGO} alt="" width={28} height={28} className="size-7 rounded-md" />
+                    <span>{USEGOODAI_CANVAS_NAME}</span>
+                </div>}
                 <h1 className="text-balance text-3xl font-semibold tracking-tight sm:text-[38px]">
                     {greeting()}，今天想要<span className="text-primary">创作</span>什么？
                 </h1>

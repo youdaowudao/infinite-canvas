@@ -8,7 +8,6 @@ import { useCopyText } from "@workbench/hooks/use-copy-text";
 import { useCanvasMcpStore } from "@workbench/stores/use-canvas-mcp-store";
 import "./config-network.css";
 
-const agentCommand = "npx -y @basketikun/infinite-canvas@latest serve";
 const npxMcp = { command: "npx", args: ["-y", "@basketikun/infinite-canvas@latest", "mcp"] };
 
 export function ConfigExternalAgent() {
@@ -22,15 +21,7 @@ export function ConfigExternalAgent() {
     const status = connected ? "Agent 连接已就绪" : enabled && !error ? "正在连接…" : "尚未连接";
 
     if (storage.kind !== "server") return (
-        <div className="agent-connection settings-network generation-workspace-controls flex flex-col gap-4">
-            <AgentBeam />
-            <p className="text-muted-foreground">Codex、Claude Code 等 AI 助手只能操作本地版画布。在本机终端运行以下命令，打开它显示的地址，再到该页面的「设置 → Agent配置」完成配置。</p>
-            <div className="flex min-w-0 items-start gap-1">
-                <span className="min-w-0"><code className="break-all">{agentCommand}</code></span>
-                <Button type="button" variant="ghost" size="xs" className="settings-command-copy" title="复制启动命令" aria-label="复制启动命令" onClick={() => void copyText(agentCommand, "启动命令已复制")}><Copy aria-hidden className="size-3.5" /></Button>
-            </div>
-            <p className="text-muted-foreground">需要本机安装 Node.js 22 或更高版本。本地版的作品保存在本机目录，与当前浏览器里的作品分开。</p>
-        </div>
+        <p className="text-sm leading-relaxed text-muted-foreground">网页画布可直接使用内置助手。连接 Codex、Claude Code 等外部助手需要在本地版配置。</p>
     );
     return (
         <div className="agent-connection settings-network generation-workspace-controls flex flex-col gap-4">

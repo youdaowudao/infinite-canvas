@@ -1,6 +1,6 @@
 import { StorageError } from "@infinite-canvas/shared/storage-data";
 
-/** 1.0 起使用独立库名，不读取 0.x 版本留下的浏览器数据。 */
+/** 1.0 的日常读写使用独立数据库。 */
 export const appDatabase = "infinite-canvas-v1";
 export const pluginDataDatabase = "infinite-canvas-v1-plugins";
 export const pluginFilesDatabase = "infinite-canvas-v1-plugin-files";

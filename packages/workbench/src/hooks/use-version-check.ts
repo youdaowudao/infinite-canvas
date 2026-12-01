@@ -27,6 +27,7 @@ function isNewerVersion(latestVersion: string, currentVersion: string) {
 
 export function useVersionCheck() {
     const currentVersion = APP_VERSION;
+    const remoteUpdates = network.kind !== "browser";
     const localReleases = useMemo(readLocalReleases, []);
     const [latestVersion, setLatestVersion] = useState(currentVersion);
     const [releases, setReleases] = useState<ReleaseInfo[]>(localReleases);
@@ -35,6 +36,7 @@ export function useVersionCheck() {
     const hasNewVersion = isNewerVersion(latestVersion, currentVersion);
 
     const checkLatestVersion = useCallback(async (signal: AbortSignal) => {
+        if (!remoteUpdates) return false;
         try {
             const response = await fetch(network.url(latestVersionUrl), { signal });
             if (!response.ok) return false;
@@ -45,10 +47,11 @@ export function useVersionCheck() {
         } catch {
             return false;
         }
-    }, [currentVersion]);
+    }, [currentVersion, remoteUpdates]);
 
     const checkLatestRelease = useCallback(
         async (showMessage = false) => {
+            if (!remoteUpdates) return false;
             setChecking(true);
             try {
                 const [versionResponse, changelogResponse] = await Promise.all([fetch(network.url(latestVersionUrl)), fetch(network.url(latestChangelogUrl))]);
@@ -68,7 +71,7 @@ export function useVersionCheck() {
                 setChecking(false);
             }
         },
-        [currentVersion, localReleases],
+        [currentVersion, localReleases, remoteUpdates],
     );
 
     useEffect(() => {
@@ -87,6 +90,7 @@ export function useVersionCheck() {
         setOpen,
         openReleaseModal,
         latestVersion,
+        remoteUpdates,
         releases,
         checking,
         hasNewVersion,

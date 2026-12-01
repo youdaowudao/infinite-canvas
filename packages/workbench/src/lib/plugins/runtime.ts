@@ -383,28 +383,18 @@ function createPluginInstance(pkg: PluginPackage, scope: PluginScope, registry =
     return instance;
 }
 
-async function importPlugin(pkg: PluginPackage, source: string | InstalledPlugin, scope: PluginScope) {
+async function importPlugin(source: string | InstalledPlugin, scope: PluginScope) {
     scope.assertActive();
-    const id = pkg.infiniteCanvas.id;
     (globalThis as unknown as { InfiniteCanvasRuntime: unknown }).InfiniteCanvasRuntime = { React, reactDom, jsxRuntime, jsxDevRuntime, radix };
     const url = typeof source === "string" ? URL.createObjectURL(new Blob([source], { type: "text/javascript" })) : await openClientFiles(source, scope);
     let plugin: CanvasPlugin;
     try { plugin = (await import(/* @vite-ignore */ url)).default; }
     finally { if (typeof source === "string") URL.revokeObjectURL(url); }
     scope.assertActive();
-    if (!plugin || typeof plugin !== "object") throw new PluginError("PLUGIN_INVALID");
-    if (Object.keys(plugin).some((key) => !["extensionPoints", "contributions", "setup", "css"].includes(key))) throw new PluginError("PLUGIN_INVALID");
-    if (plugin.css) {
-        const style = document.createElement("style");
-        style.dataset.canvasPlugin = id;
-        style.textContent = plugin.css;
-        document.head.appendChild(style);
-        scope.add(() => style.remove());
-    }
     return plugin;
 }
 
-export async function activatePlugin(pkg: PluginPackage, source?: string | InstalledPlugin, signal?: AbortSignal) {
+export async function activatePlugin(pkg: PluginPackage, source?: string | InstalledPlugin | CanvasPlugin, signal?: AbortSignal) {
     const id = pkg.infiniteCanvas.id;
     while (instances.has(id)) await deactivatePlugin(id);
     signal?.throwIfAborted();
@@ -416,7 +406,16 @@ export async function activatePlugin(pkg: PluginPackage, source?: string | Insta
     signal?.addEventListener("abort", stop, { once: true });
     scope.add(() => signal?.removeEventListener("abort", stop));
     instance.starting = (async () => {
-        const plugin = source === undefined ? {} : await importPlugin(pkg, source, scope);
+        const plugin = typeof source === "string" || source && "package" in source ? await importPlugin(source, scope) : source ?? {};
+        if (!plugin || typeof plugin !== "object") throw new PluginError("PLUGIN_INVALID");
+        if (Object.keys(plugin).some((key) => !["extensionPoints", "contributions", "setup", "css"].includes(key))) throw new PluginError("PLUGIN_INVALID");
+        if (plugin.css) {
+            const style = document.createElement("style");
+            style.dataset.canvasPlugin = id;
+            style.textContent = plugin.css;
+            document.head.appendChild(style);
+            scope.add(() => style.remove());
+        }
         for (const contribution of plugin.contributions ?? []) validateContribution(contribution.point, contribution);
         instance.registrations.register(plugin);
         const cleanup = await plugin.setup?.(instance.ctx);

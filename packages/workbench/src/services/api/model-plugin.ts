@@ -1,10 +1,12 @@
 import { network } from "@workbench/services/network/runtime";
+import { useGoodAIModelRequestUrl } from "@workbench/constant/usegoodai";
 import { modelCapabilityLabels } from "@workbench/constant/labels";
 import { runScript, type ScriptHost } from "@infinite-canvas/model-runtime/script";
 import { assertCallScript, toModelError } from "@infinite-canvas/model-runtime/execute";
 import { createCallScriptSource } from "@infinite-canvas/model-runtime/call-scripts/template";
 import { useCallScriptStore } from "@workbench/stores/use-call-script-store";
 import { normalizeLocalProxyUrl, useConfigStore } from "@workbench/stores/use-config-store";
+import { assertUseGoodAIConnection } from "@workbench/services/channels/usegoodai";
 
 import type { ModelCapability } from "@infinite-canvas/shared/models";
 import type { ModelCall, ModelExecutionConfig } from "@infinite-canvas/shared/model-execution";
@@ -68,7 +70,7 @@ export function createBrowserScriptHost(signal?: AbortSignal): ScriptHost {
         }
     };
     return {
-        mapUrl: network.url,
+        mapUrl: network.kind === "browser" ? useGoodAIModelRequestUrl : network.url,
         toBlob,
         toDataUrl: async (source) => {
             if (typeof source === "string" && source.startsWith("data:")) return source;
@@ -102,6 +104,7 @@ export function createBrowserScriptHost(signal?: AbortSignal): ScriptHost {
 export async function runModelPlugin<T = unknown>(args: RunPluginArgs): Promise<T> {
     const host = createBrowserScriptHost(args.signal);
     try {
+        if (network.kind === "browser") await assertUseGoodAIConnection(args.config);
         return await runScript<T>(args, {
             ...host,
             runTextAgent: async (protocol, settings) => {

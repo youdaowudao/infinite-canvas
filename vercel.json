@@ -3,5 +3,12 @@
   "installCommand": "pnpm install --frozen-lockfile --ignore-scripts",
   "buildCommand": "cd apps/web && pnpm run build",
   "outputDirectory": "apps/web/dist",
+  "headers": [{
+    "source": "/(.*)",
+    "headers": [{
+      "key": "Content-Security-Policy",
+      "value": "frame-ancestors https://www.usegoodai.com https://api.usegoodai.com"
+    }]
+  }],
   "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }]
 }

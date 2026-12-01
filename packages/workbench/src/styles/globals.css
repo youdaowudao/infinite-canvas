@@ -196,6 +196,10 @@
     --sidebar-ring: oklch(0.708 0 0);
 }
 
+:root[data-default-theme="light"]:not(.dark) {
+    --canvas-canvas-background: #fafafa;
+}
+
 .dark {
     --workbench-button-hover: #e8e8e8;
     --workbench-button-focus: #595959;

@@ -16,15 +16,21 @@ import { StorageNotice } from "@workbench/components/layout/storage-notice";
 import { UserStatusActions } from "@workbench/components/layout/user-status-actions";
 import { PluginBoundary } from "@workbench/components/plugins/plugin-contributions";
 import { NavigationCatalogContext, NavigationContext } from "@workbench/constant/navigation-tools";
+import { USEGOODAI_CANVAS_NAME, USEGOODAI_LOGO } from "@workbench/constant/usegoodai";
 import { getPluginContributions } from "@workbench/lib/plugins/runtime";
 import { createLayoutViewScope, getSelectedLayout } from "@workbench/lib/plugins/layout";
 import { resolveNavigation } from "@workbench/lib/plugins/navigation";
 import { workspaceBinding } from "@workbench/lib/plugins/registry";
 import { usePluginStore } from "@workbench/stores/use-plugin-store";
 import { usePluginViewScope } from "@workbench/hooks/use-plugin-view-scope";
+import { network } from "@workbench/services/network/runtime";
 
-const brand = <Link to="/" className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap text-base font-medium tracking-tight">
-    <span className="size-5 bg-current" style={{ mask: "url(/logo.svg) center / contain no-repeat" }} />无限画布
+const isWeb = network.kind === "browser";
+const brand = <Link to="/" aria-label={isWeb ? USEGOODAI_CANVAS_NAME : "无限画布"} className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap text-base font-medium tracking-tight">
+    {isWeb ? <>
+        <img src={USEGOODAI_LOGO} alt="" width={24} height={24} className="shrink-0 rounded-md" />
+        <span className="font-semibold">UseGoodAI</span>
+    </> : <><span className="size-5 bg-current" style={{ mask: "url(/logo.svg) center / contain no-repeat" }} />无限画布</>}
 </Link>;
 
 type NavigationEntry = Omit<PluginLayoutProps["items"][number], "label"> & {

@@ -1,12 +1,14 @@
 import { StorageError } from "@infinite-canvas/shared/storage-data";
 import { useMemo } from "react";
-import { create } from "zustand";
+import { create, type StoreApi } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { nanoid } from "nanoid";
 import { toast } from "sonner";
 
 import { createSettingsWriter } from "@workbench/utils/settings-writer";
 import { channels } from "@workbench/services/channels/runtime";
+import { network } from "@workbench/services/network/runtime";
+import { isUseGoodAIManagedId, isUseGoodAIModelUrl, USEGOODAI_API_URL } from "@workbench/constant/usegoodai";
 import { defaultCallScriptId } from "@workbench/lib/model-utils";
 import { defaultGenerationOptions, normalizeGenerationOptions, type GenerationOptions } from "@workbench/lib/generation-options";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
@@ -121,7 +123,8 @@ export function findGroupModel(config: AiConfig, value: string) {
         const target = findModelGroup(config.channels, decoded.groupId);
         return target && { ...target, model: target.group.models.find((item) => item.name === decoded.model) };
     }
-    const matches = config.channels.flatMap((channel) => channel.groups.flatMap((group) => group.models.filter((model) => model.name === value).map((model) => ({ channel, group, model }))));
+    const matches = config.channels.filter((channel) => network?.kind !== "browser" || !isUseGoodAIManagedId(channel.id))
+        .flatMap((channel) => channel.groups.flatMap((group) => group.models.filter((model) => model.name === value).map((model) => ({ channel, group, model }))));
     return matches.length === 1 ? matches[0] : undefined;
 }
 
@@ -166,7 +169,8 @@ export function getModelConfigIssue(config: AiConfig, value: string, scripts: Ca
     return { message: ({ "modelRequired": "尚未选择模型，请关闭设置，在生成面板选择模型后重新发送。", "groupUnavailable": `模型「${name}」原来使用的渠道或分组已不存在，请在生成面板重新选择。`, "modelUnavailable": `当前分组无法确定模型「${name}」，请添加该模型，或在生成面板重新选择对应分组的模型。`, "baseUrlRequired": `渠道「${channel?.name}」未填写服务地址，请编辑该渠道并填写服务地址。`, "apiKeyRequired": `分组「${group?.name}」未填写密钥，请编辑该分组并填写 API Key。`, "scriptRequired": `模型「${name}」尚未选择调用方式，请在渠道设置中选择。`, "scriptUnavailable": `模型「${name}」所选调用方式已被删除或不可用，请在渠道设置中重新选择。`, "scriptCapabilityMismatch": `模型「${name}」所选调用方式与模型用途不匹配，请在渠道设置中重新选择。`, "scriptEmpty": `模型「${name}」所选调用方式没有内容，请重新选择或补全调用脚本。` } as Record<string, string>)[reason], channelId: channel?.id, groupId: group?.id };
 }
 
-export const useConfigStore = create<ConfigStore>()(persist(
+let setSessionConfig: StoreApi<ConfigStore>["setState"];
+const persistConfig = persist<ConfigStore, [], [], Pick<ConfigStore, "config">>(
     (set) => ({
         config: defaultConfig,
         isConfigOpen: false,
@@ -187,7 +191,11 @@ export const useConfigStore = create<ConfigStore>()(persist(
         partialize: (state) => ({ config: { ...state.config, channels: [], models: [], apiKey: "", baseUrl: "" } }),
         merge: (persisted, current) => ({ ...current, config: { ...defaultConfig, ...(persisted as Pick<ConfigStore, "config"> | undefined)?.config, channels: [], models: [] } }),
     },
-));
+);
+export const useConfigStore = create<ConfigStore>()((set, get, api) => {
+    setSessionConfig = set;
+    return persistConfig(set, get, api);
+});
 
 export function useEffectiveConfig() {
     const config = useConfigStore((state) => state.config);
@@ -211,7 +219,14 @@ export function createModelGroup({ id = nanoid(), name = "新分组", apiKey = "
 }
 
 export function createModelChannel({ id = nanoid(), name = "新渠道", baseUrl = "", groups = [] }: Partial<ModelChannel> = {}): ModelChannel {
-    return { id, name, baseUrl, groups: groups.map(createModelGroup) };
+    if (network?.kind !== "browser") return { id, name, baseUrl, groups: groups.map(createModelGroup) };
+    const keepKeys = isUseGoodAIModelUrl(baseUrl);
+    return {
+        id,
+        name,
+        baseUrl: USEGOODAI_API_URL,
+        groups: groups.map((group) => createModelGroup(keepKeys ? group : { ...group, apiKey: "", hasApiKey: false })),
+    };
 }
 
 export function encodeGroupModel(groupId: string, model: string) {
@@ -242,7 +257,8 @@ export function modelOptionsFromChannels(channels: ModelChannel[]) {
 export function normalizeModelOptionValue(value: string | undefined, channels: ModelChannel[]) {
     if (!value) return "";
     if (decodeGroupModel(value)) return value;
-    const matches = channels.flatMap((channel) => channel.groups.filter((group) => group.models.some((model) => model.name === value)));
+    const matches = channels.filter((channel) => network?.kind !== "browser" || !isUseGoodAIManagedId(channel.id))
+        .flatMap((channel) => channel.groups.filter((group) => group.models.some((model) => model.name === value)));
     return matches.length === 1 ? encodeGroupModel(matches[0].id, value) : value;
 }
 
@@ -284,8 +300,10 @@ export const channelWrites = createSettingsWriter(async (value: ModelChannel[]) 
 
 export async function loadChannelConfig() {
     const saved = await channels.load();
-    const initial = saved === null ? await channels.save(defaultConfig.channels) : saved;
-    useConfigStore.setState((state) => ({ config: withChannels(state.config, initial.map(createModelChannel)) }));
+    const initial = (saved ?? defaultConfig.channels).map(createModelChannel);
+    if (saved === null) await channels.save(initial);
+    const setConfig = network.kind === "browser" ? setSessionConfig : useConfigStore.setState;
+    setConfig((state) => ({ config: withChannels(state.config, initial) }));
     void importChannelFromUrl();
 }
 
@@ -294,9 +312,11 @@ async function importChannelFromUrl() {
     const params = new URLSearchParams(location.search);
     const baseUrl = (params.get("baseUrl") ?? params.get("baseurl"))?.replace(/\/+$/, "");
     const apiKey = params.get("apiKey") ?? params.get("apikey");
-    if (!baseUrl) return;
-    ["baseUrl", "baseurl", "apiKey", "apikey"].forEach((key) => params.delete(key));
+    const keys = ["baseUrl", "baseurl", "apiKey", "apikey"];
+    if (network.kind === "browser" ? !keys.some((key) => params.has(key)) : !baseUrl) return;
+    keys.forEach((key) => params.delete(key));
     history.replaceState(null, "", `${location.pathname}${params.size ? `?${params}` : ""}${location.hash}`);
+    if (network.kind === "browser" || !baseUrl) return;
     if (apiKey) toast.warning("温馨提示：您的密钥出现在了网页地址中，建议使用完后轮换密钥，避免泄漏。", { ...workbenchMessageOptions.warning, duration: 15000 });
     const current = useConfigStore.getState().config.channels;
     const existing = current.find((item) => item.baseUrl.replace(/\/+$/, "") === baseUrl);
@@ -320,14 +340,43 @@ async function importChannelFromUrl() {
 }
 
 export function updateChannels(value: ModelChannel[]) {
+    if (network.kind === "browser") {
+        const managed = useConfigStore.getState().config.channels.filter((item) => isUseGoodAIManagedId(item.id));
+        value = [
+            ...value.filter((item) => !isUseGoodAIManagedId(item.id)).map((channel) => ({
+                ...channel, groups: channel.groups.filter((group) => !isUseGoodAIManagedId(group.id)),
+            })),
+            ...managed,
+        ];
+    }
     value = value.map(createModelChannel);
     useConfigStore.setState((state) => ({ config: withChannels(state.config, value) }));
     return channelWrites.save(value);
 }
 
+export function showUseGoodAIChannel(channel?: ModelChannel, selectDefaults = false) {
+    // 受管关联从 IndexedDB 恢复，派生的界面状态不需要额外保存浏览器偏好。
+    setSessionConfig((state) => {
+        const config = { ...state.config };
+        const current = config.channels.filter((item) => !isUseGoodAIManagedId(item.id));
+        if (channel) current.push(channel);
+        if (selectDefaults && channel) {
+            for (const key of ["imageModel", "videoModel", "textModel", "audioModel"] as const) {
+                const selection = decodeGroupModel(config[key]);
+                if (selection && isUseGoodAIManagedId(selection.groupId) &&
+                    !channel.groups.some((group) => group.id === selection.groupId && group.models.some((model) => model.name === selection.model))) {
+                    config[key] = "";
+                }
+            }
+        }
+        return { config: withChannels(config, current) };
+    });
+}
+
 function withChannels(config: AiConfig, channels: ModelChannel[]): AiConfig {
     const next: AiConfig = {
         ...config,
+        baseUrl: network?.kind === "browser" ? USEGOODAI_API_URL : config.baseUrl,
         channels,
         models: modelOptionsFromChannels(channels),
     };

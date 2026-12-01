@@ -1,4 +1,5 @@
-import { readPluginClientFiles, readPluginPackage, PluginError, type InstalledPlugin, type PluginInstall } from "@infinite-canvas/shared/plugins";
+import type { CanvasPlugin } from "@infinite-canvas/plugin-sdk";
+import { readPluginClientFiles, readPluginPackage, PluginError, type InstalledPlugin, type PluginInstall, type PluginPackage } from "@infinite-canvas/shared/plugins";
 import { plugins } from "@workbench/services/plugins/runtime";
 import { storage } from "@workbench/services/storage/runtime";
 import { usePluginStore } from "@workbench/stores/use-plugin-store";
@@ -7,6 +8,7 @@ import { developmentFilesBase } from "./client-files";
 import { APP_VERSION } from "@workbench/constant/env";
 
 const development = new Map<string, InstalledPlugin>();
+const bundled = new Map<string, { package: PluginPackage; load: () => Promise<CanvasPlugin> }>();
 // 已交给运行时的插件及其版本；启用的插件启动即加载，版本或文件变化就重新加载。
 const loaded = new Map<string, string>();
 const loading = new Map<string, Promise<void>>();
@@ -19,8 +21,12 @@ let queue = Promise.resolve();
 let preferences = Promise.resolve();
 
 const idOf = (record: InstalledPlugin) => record.package.infiniteCanvas.id;
-const versionOf = (record: InstalledPlugin) => `${record.package.version}:${record.clientFiles?.generation}`;
+const versionOf = (record: InstalledPlugin) => `${record.package.version}:${record.bundled ? "bundled" : record.clientFiles?.generation}`;
 const wanted = (record: InstalledPlugin) => record.enabled && !record.startupSkipped;
+
+export function registerBundledPlugin(pkg: PluginPackage, load: () => Promise<CanvasPlugin>) {
+    bundled.set(pkg.infiniteCanvas.id, { package: pkg, load });
+}
 
 export async function readPluginAsset(record: InstalledPlugin, kind: "icon" | "readme") {
     const manifest = record.package.infiniteCanvas;
@@ -49,8 +55,11 @@ function load(record: InstalledPlugin) {
     const controller = new AbortController();
     loads.set(id, controller);
     const previous = [loading.get(id), stopping.get(id)];
-    const promise = Promise.all(previous).then(() => readPluginSource(record, controller.signal)).then((source) => activatePlugin(record.package, source, controller.signal)).catch((error) => {
-        if (!controller.signal.aborted && !(error instanceof PluginError && error.code === "PLUGIN_INACTIVE")) console.error(`[plugins] ${id} startup failed`, error);
+    const promise = Promise.all(previous).then(async () => record.bundled ? bundled.get(id)!.load() : readPluginSource(record, controller.signal)).then((source) => activatePlugin(record.package, source, controller.signal)).catch((error) => {
+        if (!controller.signal.aborted && !(error instanceof PluginError && error.code === "PLUGIN_INACTIVE")) {
+            if (record.bundled) setPluginStatus(id, "failed", "PLUGIN_LOAD_FAILED");
+            console.error(`[plugins] ${id} startup failed`, error);
+        }
     }).finally(() => {
         if (loading.get(id) === promise) loading.delete(id);
         if (loads.get(id) === controller) loads.delete(id);
@@ -87,7 +96,13 @@ async function settle(id: string) {
 export function refreshPlugins() {
     const run = queue.then(async () => {
         const installed = await plugins.list();
-        const records = [...installed, ...[...development.values()].filter((item) => !installed.some((record) => idOf(record) === idOf(item)))].map((record) => recovery && !resumed.has(idOf(record)) ? { ...record, startupSkipped: true } : record);
+        const installedIds = new Set(installed.map(idOf));
+        const enabled = bundled.size ? await storage.pluginData("plugin-manager").getItem<Record<string, boolean>>("bundled") : null;
+        const defaults = Array.from(bundled, ([id, value]): InstalledPlugin => ({
+            package: value.package, registry: "", bundled: true, enabled: enabled?.[id] ?? true, installedAt: "",
+        })).filter((record) => !installedIds.has(idOf(record)));
+        const dev = [...development.values()].filter((item) => !installedIds.has(idOf(item)) && !bundled.has(idOf(item)));
+        const records = [...installed, ...defaults, ...dev].map((record) => recovery && !resumed.has(idOf(record)) ? { ...record, startupSkipped: true } : record);
         usePluginStore.setState({ plugins: records });
         reconcile(records);
     });
@@ -133,6 +148,7 @@ export function ensurePluginsLoaded() {
             } catch (error) { console.error("[plugins] development discovery failed", error); }
         }
         await refreshPlugins();
+        await Promise.all([...bundled.keys()].map((id) => loading.get(id)));
     })().catch((error) => { startup = undefined; throw error; });
 }
 
@@ -170,11 +186,12 @@ export async function installPluginPackage(bytes: Uint8Array, signal?: AbortSign
 export async function setPluginEnabled(record: InstalledPlugin, enabled: boolean) {
     const id = idOf(record);
     resumed.add(id);
-    if (record.local) {
+    if (record.local || record.bundled) {
         const save = preferences.then(async () => {
             const collection = storage.pluginData("plugin-manager");
-            await collection.setItem("development", { ...await collection.getItem<Record<string, boolean>>("development"), [id]: enabled });
-            development.set(id, { ...record, enabled, startupSkipped: false });
+            const key = record.bundled ? "bundled" : "development";
+            await collection.setItem(key, { ...await collection.getItem<Record<string, boolean>>(key), [id]: enabled });
+            if (record.local) development.set(id, { ...record, enabled, startupSkipped: false });
         });
         preferences = save.catch(() => {});
         await save;

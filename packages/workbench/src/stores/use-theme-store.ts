@@ -4,6 +4,8 @@ import { persist } from "zustand/middleware";
 
 export type ThemeName = "light" | "dark";
 
+export const defaultTheme: ThemeName = typeof document !== "undefined" && document.documentElement.dataset.defaultTheme === "light" ? "light" : "dark";
+
 type ThemeStore = {
     baseTheme: ThemeName;
     theme: ThemeName;
@@ -15,8 +17,8 @@ type ThemeStore = {
 export const useThemeStore = create<ThemeStore>()(
     persist(
         (set) => ({
-            baseTheme: "dark",
-            theme: "dark",
+            baseTheme: defaultTheme,
+            theme: defaultTheme,
             appearance: null,
             selection: null,
             setTheme: (baseTheme) => set({ baseTheme, selection: null }),

@@ -1,15 +1,15 @@
 <!doctype html>
-<html lang="zh-CN" class="font-sans">
+<html lang="zh-CN" class="font-sans" data-default-theme="light">
     <head>
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <meta name="description" content="一个无限画布创作工具" />
-        <link rel="icon" href="/logo.svg" />
-        <title>无限画布</title>
+        <meta name="description" content="UseGoodAI 无限画布，生成图片、编排作品、管理创作素材。" />
+        <link rel="icon" type="image/png" href="/usegoodai-logo.png" />
+        <title>UseGoodAI 无限画布</title>
         <script>
             try {
-                var s = JSON.parse(localStorage.getItem("infinite-canvas:theme_store") || "{}");
-                var t = s.state && s.state.theme === "light" ? "light" : "dark";
+                var s = JSON.parse(localStorage.getItem("infinite-canvas-v1:theme_store") || "{}");
+                var t = s.state && s.state.baseTheme === "dark" ? "dark" : "light";
                 document.documentElement.classList.toggle("dark", t === "dark");
                 document.documentElement.style.colorScheme = t;
             } catch (e) {}

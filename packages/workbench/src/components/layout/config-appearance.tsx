@@ -3,8 +3,9 @@ import { layouts, themes } from "@infinite-canvas/plugin-sdk/builtin";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { cn } from "@infinite-canvas/plugin-sdk/ui/utils";
 import { applicationBinding, pluginRegistry } from "@workbench/lib/plugins/registry";
+import { network } from "@workbench/services/network/runtime";
 import { usePluginStore } from "@workbench/stores/use-plugin-store";
-import { useThemeStore } from "@workbench/stores/use-theme-store";
+import { defaultTheme, useThemeStore } from "@workbench/stores/use-theme-store";
 
 const cardClass = "flex min-w-0 cursor-pointer flex-col gap-2 rounded-xl border p-3 text-left transition-colors hover:bg-muted focus-visible:outline-2";
 
@@ -21,9 +22,12 @@ function Section({ title, empty, restoreDisabled, onRestore, children }: { title
 export function ConfigAppearance() {
     usePluginStore((state) => state.revision);
     const themeSelection = useThemeStore((state) => state.selection);
+    const baseTheme = useThemeStore((state) => state.baseTheme);
     const layoutSelection = usePluginStore((state) => state.layoutSelection);
+    const isWeb = network.kind === "browser";
     return <>
-        <Section title="主题" empty="安装主题插件后，可在这里选择配色。" restoreDisabled={themeSelection === null} onRestore={() => useThemeStore.setState({ selection: null })}>
+        <Section title="主题" empty="安装主题插件后，可在这里选择配色。" restoreDisabled={themeSelection === null && (!isWeb || baseTheme === defaultTheme)}
+            onRestore={() => isWeb ? useThemeStore.getState().setTheme(defaultTheme) : useThemeStore.setState({ selection: null })}>
             {pluginRegistry.query(themes, applicationBinding).map(({ id, value }) => <button key={id} type="button" aria-pressed={themeSelection === id} className={cn(cardClass, themeSelection === id && "border-foreground")} onClick={() => useThemeStore.setState({ selection: id })}>
                 <span aria-hidden className="flex h-14 overflow-hidden rounded-lg border" style={{ background: value.background, borderColor: value.border }}>
                     <span className="w-1/4" style={{ background: value.panel }} />

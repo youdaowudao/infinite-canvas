@@ -9,6 +9,8 @@ import { updateChannels, channelWrites, useConfigStore, type AiConfig } from "@w
 import { workspaceConfigWrites, saveWorkspaceConfig } from "@workbench/stores/use-workspace-config-store";
 import { usePromptSourceStore, type PromptSourceSchedule } from "@workbench/stores/use-prompt-source-store";
 import type { PromptSource } from "@workbench/services/api/prompt-source-presets";
+import { isUseGoodAIManagedId } from "@workbench/constant/usegoodai";
+import { network } from "./network/runtime";
 
 type AppConfigFile = {
     app: "infinite-canvas";
@@ -30,7 +32,10 @@ export async function exportAppConfig() {
     const { syncConnections, objectStorage } = await workspaceConfig.load() ?? defaultWorkspaceConfig;
     const { sources, schedule } = usePromptSourceStore.getState();
     const { scripts, removedBuiltinIds } = useCallScriptStore.getState();
-    const data: AppConfigFile = { app: "infinite-canvas", version: 7, exportedAt: new Date().toISOString(), config, callScripts: { scripts, removedBuiltinIds }, syncConnections, objectStorage, promptSources: { sources, schedule } };
+    const backupConfig = network.kind === "browser" ? {
+        ...config, channels: config.channels.filter((channel) => !isUseGoodAIManagedId(channel.id)),
+    } : config;
+    const data: AppConfigFile = { app: "infinite-canvas", version: 7, exportedAt: new Date().toISOString(), config: backupConfig, callScripts: { scripts, removedBuiltinIds }, syncConnections, objectStorage, promptSources: { sources, schedule } };
     saveAs(new Blob([JSON.stringify(data, null, 2)], { type: "application/json;charset=utf-8" }), "infinite-canvas-config.json");
 }
 

@@ -87,6 +87,8 @@ export type InstalledPlugin = {
     enabled: boolean;
     installedAt: string;
     local?: boolean;
+    /** 随工作台发布，可停用，更新由工作台提供。 */
+    bundled?: true;
     clientFiles?: PluginClientFiles;
     /** 通过本地插件包安装，没有可继续更新的软件源。 */
     uploaded?: boolean;

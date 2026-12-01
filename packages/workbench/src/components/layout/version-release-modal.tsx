@@ -20,7 +20,7 @@ type VersionReleaseModalProps = {
 };
 
 export function VersionReleaseModal({ className, style }: VersionReleaseModalProps) {
-    const { open, setOpen, openReleaseModal, latestVersion, releases, checking, hasNewVersion, checkLatestRelease } = useVersionCheck();
+    const { open, setOpen, openReleaseModal, latestVersion, remoteUpdates, releases, checking, hasNewVersion, checkLatestRelease } = useVersionCheck();
     const trigger = useRef<HTMLButtonElement>(null);
     const scrollTop = useRef(0);
     const restoreScroll = useCallback((element: HTMLDivElement | null) => {
@@ -59,11 +59,11 @@ export function VersionReleaseModal({ className, style }: VersionReleaseModalPro
                         </div>
                         <div className="rounded-lg border border-stone-200 p-3 dark:border-stone-800">
                             <div className="flex items-center justify-between gap-3">
-                                <div className="text-xs text-stone-500 dark:text-stone-400">最新版本</div>
-                                <button type="button" onClick={() => void checkLatestRelease(true)}
+                                <div className="text-xs text-stone-500 dark:text-stone-400">{remoteUpdates ? "最新版本" : "版本记录"}</div>
+                                {remoteUpdates ? <button type="button" onClick={() => void checkLatestRelease(true)}
                                     className="cursor-pointer bg-transparent p-0 text-[11px] font-normal text-stone-400 underline-offset-2 transition hover:text-stone-700 hover:underline dark:text-stone-500 dark:hover:text-stone-300">
                                     {checking ? "检查中..." : "检查更新"}
-                                </button>
+                                </button> : null}
                             </div>
                             <div className="mt-1 text-base font-semibold text-stone-950 dark:text-stone-100">{latestVersion}</div>
                         </div>
