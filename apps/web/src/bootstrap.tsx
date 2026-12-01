@@ -11,7 +11,7 @@ import { LocalStorageNotice } from "@/components/layout/local-storage-notice";
 import { router } from "./router";
 
 import { NavigationContext } from "@infinite-canvas/workbench/constant/navigation-tools";
-import { ensurePluginsLoaded, registerBundledPlugin } from "@workbench/lib/plugins/manager";
+import { registerBundledPlugin } from "@workbench/lib/plugins/manager";
 import themesMeta from "canvas-plugin-themes/plugin.json";
 import { name, version } from "canvas-plugin-themes/package.json";
 import { navigationTools } from "./navigation";
@@ -21,8 +21,7 @@ registerBundledPlugin({
     infiniteCanvas: { id: "themes", name: themesMeta.name, client: "dist/client.js" },
 }, async () => (await import("canvas-plugin-themes/src/plugin")).default);
 
-export async function mountWeb(incompleteMigration: boolean) {
-    await ensurePluginsLoaded().catch((error) => console.error("[plugins] startup failed", error));
+export function mountWeb(incompleteMigration: boolean) {
     initAnalytics();
     document.body.style.fontFamily = '"SF Pro Display","SF Pro Text","PingFang SC","Microsoft YaHei","Helvetica Neue",sans-serif';
 

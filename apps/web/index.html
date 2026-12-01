@@ -6,6 +6,13 @@
         <meta name="description" content="UseGoodAI 无限画布，生成图片、编排作品、管理创作素材。" />
         <link rel="icon" type="image/png" href="/usegoodai-logo.png" />
         <title>UseGoodAI 无限画布</title>
+        <style>
+            #canvas-startup { min-height: 100dvh; display: grid; grid-template-rows: auto 1fr; color: CanvasText; background: Canvas; font: 0.875rem/1.6 system-ui, sans-serif; }
+            #canvas-startup header { display: flex; align-items: center; gap: 0.625rem; padding: 0.875rem 1.25rem; border-bottom: 1px solid color-mix(in srgb, CanvasText 12%, Canvas); }
+            #canvas-startup img { border-radius: 0.375rem; }
+            #canvas-startup-status { align-self: start; justify-self: center; max-width: 28rem; padding: 12vh 1.25rem 1.25rem; }
+            #canvas-startup-status button { display: block; margin-top: 0.75rem; }
+        </style>
         <script>
             try {
                 var s = JSON.parse(localStorage.getItem("infinite-canvas-v1:theme_store") || "{}");
@@ -15,8 +22,13 @@
             } catch (e) {}
         </script>
     </head>
-    <body class="bg-background text-foreground antialiased">
-        <div id="root"></div>
+    <body class="bg-background text-foreground antialiased" style="margin: 0">
+        <div id="root">
+            <div id="canvas-startup">
+                <header><img src="/usegoodai-logo.png" width="24" height="24" alt="" /><strong>UseGoodAI 无限画布</strong></header>
+                <main id="canvas-startup-status" role="status">正在打开画布…</main>
+            </div>
+        </div>
         <script src="/config.js"></script>
         <script type="module" src="/src/main.tsx"></script>
     </body>

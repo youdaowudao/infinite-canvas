@@ -8,7 +8,7 @@ import { toast } from "sonner";
 import { createSettingsWriter } from "@workbench/utils/settings-writer";
 import { channels } from "@workbench/services/channels/runtime";
 import { network } from "@workbench/services/network/runtime";
-import { isUseGoodAIManagedId, isUseGoodAIModelUrl, USEGOODAI_API_URL } from "@workbench/constant/usegoodai";
+import { isUseGoodAIManagedId, isUseGoodAIModelUrl, isUseGoodAIVisualModel, USEGOODAI_API_URL, USEGOODAI_DEFAULT_IMAGE_MODEL } from "@workbench/constant/usegoodai";
 import { defaultCallScriptId } from "@workbench/lib/model-utils";
 import { defaultGenerationOptions, normalizeGenerationOptions, type GenerationOptions } from "@workbench/lib/generation-options";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
@@ -225,7 +225,11 @@ export function createModelChannel({ id = nanoid(), name = "新渠道", baseUrl 
         id,
         name,
         baseUrl: USEGOODAI_API_URL,
-        groups: groups.map((group) => createModelGroup(keepKeys ? group : { ...group, apiKey: "", hasApiKey: false })),
+        groups: groups.map((group) => createModelGroup({
+            ...group,
+            models: isUseGoodAIManagedId(id) ? group.models.filter(isUseGoodAIVisualModel) : group.models,
+            ...(keepKeys ? {} : { apiKey: "", hasApiKey: false }),
+        })),
     };
 }
 
@@ -391,8 +395,12 @@ function withChannels(config: AiConfig, channels: ModelChannel[]): AiConfig {
 }
 
 function pickDefaultModel(config: AiConfig, capability: ModelCapability, current: string) {
+    if (current) return normalizeModelOptionValue(current, config.channels);
     const options = selectableModelsByCapability(config, capability);
-    const normalized = normalizeModelOptionValue(current, config.channels);
-    return current ? normalized : options[0] || "";
+    if (network?.kind === "browser" && capability === "image") {
+        const preferred = options.find((option) => modelOptionName(option) === USEGOODAI_DEFAULT_IMAGE_MODEL && !getModelConfigIssue(config, option));
+        if (preferred) return preferred;
+    }
+    return options[0] || "";
 }
 

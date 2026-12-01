@@ -1,6 +1,12 @@
-import { FileText, Images, Maximize2, MessageSquare } from "lucide-react";
+import { FileText, House, Images, Maximize2, MessageSquare } from "lucide-react";
 
 export const navigationTools = [
+    {
+        slug: "home",
+        path: "/",
+        label: "首页",
+        icon: House,
+    },
     {
         slug: "canvas",
         label: "画布",

@@ -1,7 +1,7 @@
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import type { ModelChannel } from "@infinite-canvas/shared/channels";
 import type { ModelExecutionConfig } from "@infinite-canvas/shared/model-execution";
-import { isUseGoodAIManagedId, USEGOODAI_API_URL, useGoodAIChannelId } from "@workbench/constant/usegoodai";
+import { isUseGoodAIManagedId, isUseGoodAIVisualModel, USEGOODAI_API_URL, useGoodAIChannelId } from "@workbench/constant/usegoodai";
 import { detectChannelModel } from "@workbench/lib/model-utils";
 import { callScriptsReady } from "@workbench/stores/use-call-script-store";
 import { createModelChannel, encodeGroupModel, getModelConfigIssue, showUseGoodAIChannel, useConfigStore } from "@workbench/stores/use-config-store";
@@ -121,7 +121,8 @@ export async function connectUseGoodAI({ accountId, groupId, apiKey }: UseGoodAI
         const group = channel.groups[0];
         try {
             const names = await channels.listModels(channel, group, "openai", manual?.signal);
-            group.models = [...new Set(names.filter((name) => typeof name === "string" && name.trim()))].map(detectChannelModel);
+            group.models = [...new Set(names.filter((name) => typeof name === "string" && name.trim()))]
+                .map(detectChannelModel).filter(isUseGoodAIVisualModel);
         } catch (error) {
             if (!active()) return "CANCELLED";
             if (error instanceof ModelExecutionError &&
