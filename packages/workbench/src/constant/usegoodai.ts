@@ -13,10 +13,6 @@ export function isUseGoodAIManagedId(id: string) {
     return id.startsWith(MANAGED_PREFIX);
 }
 
-export function isUseGoodAIVisualModel({ capability }: { capability: string }) {
-    return capability === "image" || capability === "video";
-}
-
 export function isUseGoodAIModelUrl(value: string) {
     try {
         const url = new URL(value);
