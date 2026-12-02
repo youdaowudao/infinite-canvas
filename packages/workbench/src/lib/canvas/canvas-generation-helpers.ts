@@ -81,8 +81,10 @@ export function resetWebVideoSubmission(node: CanvasNodeData): CanvasNodeData {
     delete metadata.webVideoSubmissionId;
     if (node.type === CanvasNodeType.Video && !metadata.webVideoTask) {
         metadata.status = "error";
-        metadata.webVideoSubmissionUncertain = !metadata.webVideoUpload;
-        metadata.errorDetails = metadata.webVideoUpload ? "参考素材上传已中断，尚未提交视频，可重试原上传。" : "未取得视频任务编号，请先核对已提交的生成，再决定是否重新生成。";
+        const uploading = metadata.webVideoUpload && !metadata.webVideoUpload.submitting;
+        if (!uploading) delete metadata.webVideoUpload;
+        metadata.webVideoSubmissionUncertain = !uploading;
+        metadata.errorDetails = uploading ? "参考素材上传已中断，尚未提交视频，可重试原上传。" : "未取得视频任务编号，请先核对已提交的生成，再决定是否重新生成。";
     }
     return { ...node, metadata };
 }

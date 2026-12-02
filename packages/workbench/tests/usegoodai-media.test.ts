@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { uploadUseGoodAIReferences } from "../src/services/api/usegoodai-media";
-import { validateUseGoodAIImages } from "../src/services/api/usegoodai-image-validation";
+import { validateUseGoodAIReferences } from "../src/services/api/usegoodai-reference-validation";
 import type { VideoRelaySpec } from "@infinite-canvas/shared/channels";
 import type { VideoModelRequest } from "@infinite-canvas/shared/model-execution";
 
@@ -72,11 +72,11 @@ const spec: VideoRelaySpec = { protocol: "openai_video_relay", combinations: [{
 const inline = (bytes: number) => "data:image/png;base64," + Buffer.alloc(bytes).toString("base64");
 
 test("参考图按所选规格校验真实解码字节，不能混用另一档上限", () => {
-    assert.doesNotThrow(() => validateUseGoodAIImages(spec, [inline(4), inline(2)], 1, 0, options));
-    assert.throws(() => validateUseGoodAIImages(spec, [inline(5)], 0, 0, options), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
-    assert.throws(() => validateUseGoodAIImages(spec, [inline(4), inline(3)], 0, 0, options), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
-    assert.doesNotThrow(() => validateUseGoodAIImages(spec, [inline(5)], 0, 0, { ...options, resolution: "480p" }));
-    assert.throws(() => validateUseGoodAIImages(spec, [inline(1), inline(1)], 1, 1, options), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
+    assert.doesNotThrow(() => validateUseGoodAIReferences(spec, [inline(4), inline(2)], 1, 0, options));
+    assert.throws(() => validateUseGoodAIReferences(spec, [inline(5)], 0, 0, options), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
+    assert.throws(() => validateUseGoodAIReferences(spec, [inline(4), inline(3)], 0, 0, options), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
+    assert.doesNotThrow(() => validateUseGoodAIReferences(spec, [inline(5)], 0, 0, { ...options, resolution: "480p" }));
+    assert.throws(() => validateUseGoodAIReferences(spec, [inline(1), inline(1)], 1, 1, options), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
 });
 
 
@@ -124,6 +124,14 @@ test("仅续领明确未见且授权已过期的原素材", async (t) => {
 });
 
 test("普通参考图可用不等于开放首尾帧", () => {
-    assert.throws(() => validateUseGoodAIImages(spec, [inline(1)], 0, 0, { ...options, mode: "frames" }), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
-    assert.throws(() => validateUseGoodAIImages(spec, ["https://cdn.example/image.png"], 0, 0, { ...options, mode: "frames" }), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
+    assert.throws(() => validateUseGoodAIReferences(spec, [inline(1)], 0, 0, { ...options, mode: "frames" }), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
+    assert.throws(() => validateUseGoodAIReferences(spec, ["https://cdn.example/image.png"], 0, 0, { ...options, mode: "frames" }), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
+});
+
+test("无图也按规格拒绝不支持的音视频组合，图片格式无效不得上传", () => {
+    assert.throws(() => validateUseGoodAIReferences(spec, [], 0, 1, options), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
+    assert.throws(() => validateUseGoodAIReferences(spec, [], 2, 0, options), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
+    assert.doesNotThrow(() => validateUseGoodAIReferences(spec, [], 1, 1, options));
+    assert.throws(() => validateUseGoodAIReferences(spec, ["data:image/gif;base64,AA=="], 0, 0, options), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
+    assert.throws(() => validateUseGoodAIReferences(spec, ["data:image/png;base64,???="], 0, 0, options), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
 });

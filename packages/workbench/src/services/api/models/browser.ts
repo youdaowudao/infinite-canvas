@@ -11,7 +11,7 @@ import { observeModels } from "./observe";
 import { ModelExecutionError, modelErrorMessages, type ModelMediaInput } from "@infinite-canvas/shared/model-http";
 import { imageToDataUrl } from "@workbench/services/image-storage";
 import { readUseGoodAIVideoSpec } from "../usegoodai-video-references";
-import { validateUseGoodAIImages } from "../usegoodai-image-validation";
+import { validateUseGoodAIReferences } from "../usegoodai-reference-validation";
 import { uploadUseGoodAIReferences } from "../usegoodai-media";
 import { useWorkspaceConfigStore, workspaceConfigWrites } from "@workbench/stores/use-workspace-config-store";
 import { readMediaBlob } from "@workbench/services/file-storage";
@@ -126,11 +126,9 @@ export function createBrowserModels(): ModelAdapter {
                             }
                         } catch (error) { signal?.throwIfAborted(); throw toModelError(error); }
                         const referenceImages = sources.slice(0, images.length);
-                        if (referenceImages.length) {
-                            const spec = await readUseGoodAIVideoSpec(run.call, signal);
-                            if (!spec) throw new ModelExecutionError("SCRIPT_REFERENCE_IMAGE_LIMIT", "主站未提供可核实的参考图规格，请刷新模型目录。");
-                            validateUseGoodAIImages(spec, referenceImages, videos?.length ?? 0, audios?.length ?? 0, request.options);
-                        }
+                        const spec = await readUseGoodAIVideoSpec(run.call, signal);
+                        if (!spec) throw new ModelExecutionError("SCRIPT_REFERENCE_IMAGE_LIMIT", "主站未提供可核实的视频规格，请刷新模型目录。");
+                        validateUseGoodAIReferences(spec, referenceImages, videos?.length ?? 0, audios?.length ?? 0, request.options);
                         const local = sources.flatMap((source, index) => index >= images.length && !isPublicMediaUrl(source) ? [{ source, index }] : []);
                         if (local.length) {
                             await workspaceConfigWrites.flush();
@@ -144,6 +142,7 @@ export function createBrowserModels(): ModelAdapter {
                                 let files: Blob[];
                                 try { files = await Promise.all(local.map(({ source }) => temporaryUrls.get(source) ?? host.toBlob(source))); }
                                 catch (error) { signal?.throwIfAborted(); throw toModelError(error); }
+                                files = files.map((file) => file.type === "audio/x-wav" ? file.slice(0, file.size, "audio/wav") : file);
                                 const fileDigests: string[] = [];
                                 if (options?.onReferenceUpload) {
                                     for (const file of files) {
@@ -158,11 +157,12 @@ export function createBrowserModels(): ModelAdapter {
                             }
                         }
                         signal?.throwIfAborted();
-                        await options?.beforeSubmit?.();
                         if (local.length) {
                             try { await assertUseGoodAIConnection(run.call); }
                             catch { signal?.throwIfAborted(); throw new ModelExecutionError("SCRIPT_REFERENCE_UPLOAD_FAILED", "主站模型连接已改变，视频尚未提交。"); }
                         }
+                        checkCurrent();
+                        await options?.beforeSubmit?.();
                         checkCurrent();
                     }
                     return { images: sources.slice(0, images.length), videos: videos && sources.slice(images.length, audioIndex), audios: audios && sources.slice(audioIndex) };

@@ -284,7 +284,7 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
                 if (signal?.aborted) return;
                 const pending = models.tasks && isLocalVideoPending(error);
                 const detail = error instanceof ModelExecutionError || isVideoTaskFailed(error) ? (error as Error).message : "视频生成未完成，请检查生成设置后重试。";
-                const change: VideoChange = pending ? { status: "waiting", error: detail } : submittingMainRelay
+                const change: VideoChange = pending ? { status: "waiting", error: detail } : submittingMainRelay && !(error instanceof ModelExecutionError && error.code === "SCRIPT_REFERENCE_UPLOAD_FAILED")
                     ? { status: "interrupted", error: detail + "。提交结果未确认，请先在主站核对原任务。" } : { status: "failed", error: detail };
                 await deliverVideo(log, makeVideoDelivery(log, change));
                 toast.error(detail, workbenchMessageOptions.error);

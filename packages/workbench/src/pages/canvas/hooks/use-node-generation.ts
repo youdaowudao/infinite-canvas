@@ -171,9 +171,12 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
         if (request?.webVideoSubmissionId === submissionId) request.webVideoSubmissionId = undefined;
         setGenerationNodes((nodes) => nodes.map((node) => {
             if (node.id !== nodeId) return node;
-            const reset = resetWebVideoSubmission(node);
             const uploadError = error instanceof ModelExecutionError && ["SCRIPT_REFERENCE_IMAGE_LIMIT", "SCRIPT_REFERENCE_UPLOAD_FAILED", "SCRIPT_REFERENCE_UPLOAD_EXPIRED", "SCRIPT_REFERENCE_UPLOAD_REJECTED",
                 "SCRIPT_STORAGE_REQUIRED", "SCRIPT_STORAGE_PUBLIC_URL_REQUIRED", "SCRIPT_STORAGE_UPLOAD_FAILED", "MODEL_REFERENCE_MISSING", "SCRIPT_REFERENCE_READ_FAILED"].includes(error.code);
+            const receipt = node.metadata?.webVideoUpload;
+            // 已知在实际请求前失败时，仍可用原批次；未知提交不能自动继续。
+            const reset = resetWebVideoSubmission(uploadError && receipt
+                ? { ...node, metadata: { ...node.metadata, webVideoUpload: { ...receipt, submitting: false } } } : node);
             if (!uploadError) {
                 if (reset.metadata?.webVideoSubmissionUncertain && error instanceof Error && !isGenerationCanceled(error)) {
                     return { ...reset, metadata: { ...reset.metadata, errorDetails: error.message + "。提交结果未确认，请先在主站核对原任务。" } };
@@ -262,7 +265,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                                 ...[videos, audios].map((items) => items.map(({ storageKey, url }) => storageKey ? { storageKey } : { url })), fileDigests,
                             ])).buffer);
                         };
-                        const resume = !!previous && previous.fingerprint === await fingerprint(previous.id);
+                        const resume = !!previous && !previous.submitting && previous.fingerprint === await fingerprint(previous.id);
                         const id = resume ? previous!.id : submissionId;
                         const upload = { id, fingerprint: await fingerprint(id) };
                         guard();
@@ -274,7 +277,8 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                     },
                     beforeSubmit: async () => {
                         guard();
-                        setGenerationNodes((nodes) => nodes.map((node) => node.id === nodeId ? { ...node, metadata: { ...node.metadata, webVideoUpload: undefined } } : node));
+                        setGenerationNodes((nodes) => nodes.map((node) => node.id === nodeId && node.metadata?.webVideoUpload
+                            ? { ...node, metadata: { ...node.metadata, webVideoUpload: { ...node.metadata.webVideoUpload, submitting: true } } } : node));
                         await session.flush();
                         guard();
                     },
@@ -574,7 +578,9 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
 
                 if (mode === "video") {
                     const metadata = {
-                        webVideoSubmissionId, webVideoSubmissionUncertain: undefined, webVideoUpload: undefined, webVideoTask: undefined, model: generationConfig.model, size: generationConfig.size,
+                        webVideoSubmissionId, webVideoSubmissionUncertain: undefined,
+                        webVideoUpload: rootId === sourceNode.id && !sourceNode.metadata?.webVideoUpload?.submitting ? sourceNode.metadata?.webVideoUpload : undefined,
+                        webVideoTask: undefined, model: generationConfig.model, size: generationConfig.size,
                         seconds: generationConfig.videoSeconds, vquality: generationConfig.vquality, generateAudio: generationConfig.videoGenerateAudio,
                         watermark: generationConfig.videoWatermark, videoMode: generationConfig.videoMode, references: generationReferences(generationContext),
                     };

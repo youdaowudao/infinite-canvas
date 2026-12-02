@@ -2,6 +2,8 @@ import type { ChannelModel, VideoRelaySpec } from "@infinite-canvas/shared/chann
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import type { ModelCall } from "@infinite-canvas/shared/model-execution";
 import { channels } from "../channels/runtime";
+import { assertUseGoodAIConnection, getUseGoodAIAccountSignal } from "../channels/usegoodai";
+import { isUseGoodAIManagedId } from "../../constant/usegoodai";
 import { findModelGroup, useConfigStore } from "../../stores/use-config-store";
 
 const recoveredSpecs = new WeakMap<ChannelModel, VideoRelaySpec | null>();
@@ -13,9 +15,18 @@ export async function readUseGoodAIVideoSpec(call: ModelCall, signal?: AbortSign
     if (!target || !model || target.group.apiKey !== call.apiKey) throw new ModelExecutionError("MODEL_CONFIG_MISSING");
     if (model.videoSpec) return model.videoSpec;
     if (recoveredSpecs.has(model)) return recoveredSpecs.get(model) ?? undefined;
+    if (isUseGoodAIManagedId(call.groupId)) {
+        const account = getUseGoodAIAccountSignal();
+        signal = signal ? AbortSignal.any([signal, account]) : account;
+        await assertUseGoodAIConnection(call);
+        signal.throwIfAborted();
+    }
     let specs: ReadonlyMap<string, VideoRelaySpec> | undefined;
     try { await channels.listModels(target.channel, target.group, "openai", signal, (value) => { specs = value; }); }
     catch { signal?.throwIfAborted(); throw new ModelExecutionError("SCRIPT_REFERENCE_IMAGE_LIMIT", "暂时无法核实模型的参考图规格，请重试。"); }
+    signal?.throwIfAborted();
+    const current = findModelGroup(useConfigStore.getState().config.channels, call.groupId);
+    if (!current || current.group.apiKey !== call.apiKey) throw new ModelExecutionError("MODEL_CONFIG_MISSING");
     if (!specs) throw new ModelExecutionError("SCRIPT_REFERENCE_IMAGE_LIMIT", "主站视频规格暂不可用，请稍后重试。");
     const spec = specs.get(call.model);
     recoveredSpecs.set(model, spec ?? null);

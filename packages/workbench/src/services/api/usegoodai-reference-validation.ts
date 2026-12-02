@@ -3,12 +3,18 @@ import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import type { VideoModelRequest } from "@infinite-canvas/shared/model-execution";
 import { getDataUrlByteSize } from "../../lib/image-utils";
 
-export function validateUseGoodAIImages(spec: VideoRelaySpec, images: string[], videoCount: number, audioCount: number, options: VideoModelRequest["options"]) {
+export function validateUseGoodAIReferences(spec: VideoRelaySpec, images: string[], videoCount: number, audioCount: number, options: VideoModelRequest["options"]) {
     const inline = images.filter((image) => image.startsWith("data:"));
-    if (!images.length) return;
+    for (const image of inline) {
+        const prefix = /^data:image\/(?:png|jpeg|webp);base64,/.exec(image)?.[0];
+        const data = prefix ? image.slice(prefix.length) : "";
+        if (!data || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
+            throw new ModelExecutionError("SCRIPT_REFERENCE_IMAGE_LIMIT", "主站视频参考图仅支持 PNG、JPEG 或 WebP 的有效 Base64，请转换图片格式后重试。");
+        }
+    }
     const sizes = inline.map(getDataUrlByteSize);
     const total = sizes.reduce((sum, value) => sum + value, 0);
-    const frames = options.mode === "frames" && !videoCount && !audioCount;
+    const frames = options.mode === "frames" && images.length > 0 && !videoCount && !audioCount;
     const seconds = Number(options.seconds);
     const possible = spec.combinations.filter((combo) => {
         const refs = combo.references;
@@ -18,6 +24,8 @@ export function validateUseGoodAIImages(spec: VideoRelaySpec, images: string[], 
                 duration.min !== undefined && duration.max !== undefined && seconds >= duration.min && seconds <= duration.max) &&
             videoCount >= refs.min_videos && videoCount <= (refs.max_videos ?? 0) &&
             audioCount <= (refs.max_audios ?? 0) &&
+            (!audioCount || images.length > 0 || videoCount > 0 || refs.allow_audio_only === true) &&
+            (!refs.require_image_or_video || images.length > 0 || videoCount > 0) &&
             images.length + videoCount + audioCount <= (refs.max_total ?? 0) &&
             (frames ? refs.allow_first_frame === true && images.length <= 2 && (images.length < 2 || refs.allow_last_frame === true) :
                 images.length <= (refs.max_images ?? 0));

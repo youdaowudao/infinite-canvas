@@ -4,7 +4,7 @@ import type { AiTextMessage } from "@infinite-canvas/shared/model-execution";
 import { requestEdit, requestGeneration, requestImageQuestion } from "@workbench/services/api/image";
 import { requestVideoGeneration, storeGeneratedVideo } from "@workbench/services/api/video";
 import { imageToDataUrl } from "@workbench/services/image-storage";
-import { getModelConfigIssue, modelOptionLabel, selectableModelsByCapability, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
+import { defaultVideoReferenceMode, getModelConfigIssue, modelOptionLabel, selectableModelsByCapability, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
 import { buildGenerationConfig } from "@workbench/lib/canvas/canvas-generation-helpers";
 import { capabilityCaller } from "./capability-caller";
 import { openedWorkSignal } from "./project-data";
@@ -26,10 +26,11 @@ function references(values: string[]) {
 }
 
 function videoConfig(input: GenerateVideoInput) {
-    return modelConfig("video", input.model, {
+    const config = modelConfig("video", input.model, {
         ...(input.size === undefined ? {} : { size: input.size }),
         ...(input.seconds === undefined ? {} : { videoSeconds: input.seconds }),
     });
+    return { ...config, videoMode: defaultVideoReferenceMode({ ...config, videoMode: useConfigStore.getState().config.videoMode }, config.model) };
 }
 
 function taskRequest(context: CapabilityCallContext, workId?: string, inputSignal?: AbortSignal) {
