@@ -18,7 +18,9 @@ import "./config-network.css";
 export function ConfigChannels({ signal }: { signal: AbortSignal }) {
     const config = useConfigStore((state) => state.config);
     const requestedSelection = useConfigStore((state) => state.configSelection);
-    const channels = config.channels;
+    const isWeb = network.kind === "browser";
+    const channels = isWeb ? config.channels.filter((channel) =>
+        channel.id !== "default" || channel.name !== "默认渠道" || channel.groups.length > 0) : config.channels;
     const selectedChannel = channels.find((channel) => channel.id === requestedSelection.channelId) ?? channels[0];
     const managed = (id: string) => network.kind === "browser" && isUseGoodAIManagedId(id);
     const groupId = selectedChannel?.groups.find((group) => group.id === requestedSelection.groupId)?.id ?? selectedChannel?.groups[0]?.id;
@@ -36,7 +38,7 @@ export function ConfigChannels({ signal }: { signal: AbortSignal }) {
     };
     const addChannel = () => {
         const channel = createModelChannel({ name: `渠道 ${channels.length + 1}` });
-        saveChannels([...channels, channel]);
+        saveChannels([...config.channels, channel]);
         useConfigStore.setState({ configSelection: { tab: "builtin:channels", channelId: channel.id, groupId: channel.groups[0]?.id } });
     };
     const addGroup = (channel: ModelChannel) => {
@@ -45,11 +47,11 @@ export function ConfigChannels({ signal }: { signal: AbortSignal }) {
         useConfigStore.setState({ configSelection: { tab: "builtin:channels", channelId: channel.id, groupId: group.id } });
     };
     const deleteChannel = (id: string) => {
-        if (channels.length <= 1 && channels.some((channel) => channel.id === id)) {
+        if (config.channels.length <= 1 && config.channels.some((channel) => channel.id === id)) {
             toast.warning("至少保留一个渠道", workbenchMessageOptions.warning);
             return;
         }
-        saveChannels(channels.filter((channel) => channel.id !== id));
+        saveChannels(config.channels.filter((channel) => channel.id !== id));
         if (selectedChannel?.id === id) useConfigStore.setState({ configSelection: { tab: "builtin:channels" } });
     };
     const deleteGroup = (channel: ModelChannel, id: string) => {
@@ -133,7 +135,9 @@ export function ConfigChannels({ signal }: { signal: AbortSignal }) {
                     <div className="min-h-0 min-w-0 flex-1">
                         {selectedChannel ? <ChannelEditorPanel key={`${selectedChannel.id}:${groupId ?? ""}`} channel={selectedChannel} groupId={groupId} onChange={updateChannel} newChannel={newChannel} /> : <div className="flex h-full flex-col">
                             <h2 className="m-0 flex h-14 shrink-0 items-center border-b border-(--channel-line) px-4 text-sm font-semibold">模型</h2>
-                            <div className="flex flex-1 items-center justify-center px-6 text-sm text-muted-foreground">选择渠道和分组，管理模型及调用方式。</div>
+                            <div className="flex flex-1 items-center justify-center px-6 text-sm text-muted-foreground">
+                                {isWeb ? "点击「从主站导入」连接画图分组。" : "选择渠道和分组，管理模型及调用方式。"}
+                            </div>
                         </div>}
                     </div>
                 </div>
