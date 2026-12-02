@@ -716,10 +716,19 @@ fixtures.push({
     id: "usegoodai-video",
     cases: [
         { name: "文生视频使用主站 JSON", steps: [{ method: "post", url: root + "/v1/videos", headers: bearer, data: useGoodAIBody, response: { id: "task-1" } }], result: { id: "task-1" } },
-        { name: "多素材参考保持图片 Base64 与音视频链接", input: { images: [imageUrl, "blob:image"], videos: [videoUrl], audios: [audioUrl] },
+        { name: "多素材参考保持图片 Base64 与音视频链接", input: { images: [imageUrl, "blob:image"], videos: [videoUrl], audios: [audioUrl], options: { mode: "reference" } },
             steps: [{ method: "post", url: root + "/v1/videos", headers: bearer, data: { ...useGoodAIBody, images: [imageUrl, imageData], videos: [videoUrl], audios: [audioUrl] }, response: { id: "task-1" } }], result: { id: "task-1" } },
+        { name: "单张本地普通参考图采用 images", input: { images: ["blob:image"], options: { mode: "reference" } },
+            steps: [{ method: "post", url: root + "/v1/videos", headers: bearer, data: { ...useGoodAIBody, images: [imageData] }, response: { id: "task-1" } }], result: { id: "task-1" } },
+        { name: "显式首尾帧不混用参考音视频", input: { images: [imageUrl], videos: [videoUrl] }, steps: [], error: /SCRIPT_VIDEO_REFERENCES_UNSUPPORTED/ },
         { name: "首尾帧采用独立字段", input: { images: [imageUrl, lastImageUrl] },
             steps: [{ method: "post", url: root + "/v1/videos", headers: bearer, data: { ...useGoodAIBody, first_frame: imageUrl, last_frame: lastImageUrl }, response: { id: "task-1" } }], result: { id: "task-1" } },
+        { name: "受理不确定回传原主站任务号，只查询原单", steps: [{
+            method: "post", url: root + "/v1/videos", headers: bearer, data: useGoodAIBody,
+            response: Object.assign(new Error("503"), { response: { status: 503, data: { error: {
+                message: "The acceptance result is uncertain. Check the video status using this task ID before submitting again: video_0123456789abcdef0123456789abcdef.",
+            } } } }),
+        }], result: { id: "video_0123456789abcdef0123456789abcdef" } },
         ...["queued", "in_progress"].map((status): Case => ({ name: status, input: { taskId: "task-1" }, steps: [{ ...useGoodAIQuery, response: { status } }], result: { status: "pending" } })),
         { name: "完成后从主站下载原任务成片", input: { taskId: "task-1" }, steps: [
             { ...useGoodAIQuery, response: { status: "completed" } },

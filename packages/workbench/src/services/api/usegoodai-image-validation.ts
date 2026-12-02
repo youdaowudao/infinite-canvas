@@ -5,7 +5,7 @@ import { getDataUrlByteSize } from "../../lib/image-utils";
 
 export function validateUseGoodAIImages(spec: VideoRelaySpec, images: string[], videoCount: number, audioCount: number, options: VideoModelRequest["options"]) {
     const inline = images.filter((image) => image.startsWith("data:"));
-    if (!inline.length) return;
+    if (!images.length) return;
     const sizes = inline.map(getDataUrlByteSize);
     const total = sizes.reduce((sum, value) => sum + value, 0);
     const frames = options.mode === "frames" && !videoCount && !audioCount;
@@ -23,6 +23,7 @@ export function validateUseGoodAIImages(spec: VideoRelaySpec, images: string[], 
                 images.length <= (refs.max_images ?? 0));
     });
     if (!possible.length) throw new ModelExecutionError("SCRIPT_REFERENCE_IMAGE_LIMIT", "该模型不支持当前时长、分辨率或参考素材组合，请检查参考模式和数量。");
+    if (!inline.length) return;
     if (possible.some(({ references }) => references.allow_image_base64 === true &&
         sizes.every((size) => size > 0 && size <= (references.image_base64_max_bytes ?? 0)) &&
         total <= (references.base64_total_max_bytes ?? 0))) return;

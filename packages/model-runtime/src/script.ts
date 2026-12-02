@@ -6,7 +6,7 @@ import type { ModelExecutionConfig } from "@infinite-canvas/shared/model-executi
 import type { ModelCallUpstream } from "@infinite-canvas/shared/model-calls";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 
-type RequestOptions = { timeout?: number; signal?: AbortSignal; onUpstream?: (entry: ModelCallUpstream) => void };
+type RequestOptions = { redactReferenceLinks?: boolean; timeout?: number; signal?: AbortSignal; onUpstream?: (entry: ModelCallUpstream) => void };
 
 export type PluginHttpOptions = {
     headers?: Record<string, string>;
@@ -24,6 +24,7 @@ export type PluginPollOptions = { intervalMs?: number; timeoutMs?: number };
 
 export type ScriptArgs = {
     capability: ModelCapability;
+    redactReferenceLinks?: boolean;
     script: string;
     config: ModelExecutionConfig;
     prompt?: string;
@@ -68,8 +69,12 @@ function kilobytes(bytes: number) {
 }
 
 /** 编码数据只保留类型和大小，避免把图片、音视频内容写进调用记录。 */
-function traceValue(value: unknown): unknown {
+export function redactReferenceLinks(value: string) {
+    return value.replace(/https?:\/\/[^\s"'<>]+/gi, "[参考素材链接]");
+}
+function traceValue(value: unknown, redact = false): unknown {
     if (typeof value === "string") {
+        if (redact) value = redactReferenceLinks(value);
         const dataUrl = value.match(/^data:([^;,]*)[;,]/);
         if (dataUrl) return `[${dataUrl[1] || "数据"}，${kilobytes(value.length * 0.75)}]`;
         return value.length > 1000 && /^[A-Za-z0-9+/=_-]+$/.test(value) ? `[base64 数据，${kilobytes(value.length * 0.75)}]` : value;
@@ -80,17 +85,13 @@ function traceValue(value: unknown): unknown {
         // 表单按字段名展开成普通对象，同名字段（如多张参考图）合并为数组。
         const fields: Record<string, unknown> = {};
         for (const [name, item] of value.entries()) {
-            const traced = traceValue(item);
+            const traced = traceValue(item, redact);
             fields[name] = name in fields ? [fields[name], traced].flat() : traced;
         }
         return fields;
     }
-    if (Array.isArray(value)) return value.map(traceValue);
-    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([name, item]) => [
-        name, (name === "videos" || name === "audios") && Array.isArray(item)
-            ? item.map((source) => typeof source === "string" && /^https?:/i.test(source) ? "[参考素材链接]" : traceValue(source))
-            : traceValue(item),
-    ]));
+    if (Array.isArray(value)) return value.map((item) => traceValue(item, redact));
+    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, traceValue(item, redact)]));
     return value;
 }
 
@@ -104,18 +105,18 @@ function traceHeaders(headers: unknown) {
     return Object.fromEntries(Object.entries({ ...(headers as Record<string, unknown>) }).map(([name, value]) => [name, secretName.test(name) ? "***" : String(value)]));
 }
 
-async function traceRequest(request: AxiosRequestConfig, onUpstream: RequestOptions["onUpstream"]) {
+async function traceRequest(request: AxiosRequestConfig, onUpstream: RequestOptions["onUpstream"], redact = false) {
     if (!onUpstream) return axios.request(request);
-    const entry: ModelCallUpstream = { method: (request.method || "get").toUpperCase(), url: traceUrl(axios.getUri(request)), headers: traceHeaders(request.headers), body: traceValue(request.data) };
+    const entry: ModelCallUpstream = { method: (request.method || "get").toUpperCase(), url: traceUrl(axios.getUri(request)), headers: traceHeaders(request.headers), body: traceValue(request.data, redact) };
     let response: AxiosResponse;
     try {
         response = await axios.request(request);
     } catch (error) {
         const failed = axios.isAxiosError(error) ? error.response : undefined;
-        onUpstream({ ...entry, status: failed?.status, response: traceValue(failed?.data), error: error instanceof Error ? error.message : String(error) });
+        onUpstream({ ...entry, status: failed?.status, response: traceValue(failed?.data, redact), error: redact ? redactReferenceLinks(error instanceof Error ? error.message : String(error)) : error instanceof Error ? error.message : String(error) });
         throw error;
     }
-    onUpstream({ ...entry, status: response.status, response: traceValue(response.data) });
+    onUpstream({ ...entry, status: response.status, response: traceValue(response.data, redact) });
     return response;
 }
 
@@ -136,7 +137,7 @@ function createPluginHttp(config: ModelExecutionConfig, host: ScriptHost, option
             responseType: opts?.responseType === "blob" ? "arraybuffer" : opts?.responseType || "json",
             signal: options?.signal,
             timeout: options?.timeout,
-        }, options?.onUpstream);
+        }, options?.onUpstream, options?.redactReferenceLinks);
         if (response.data?.error) throw new axios.AxiosError("Model request failed", undefined, response.config, response.request, response);
         return opts?.responseType === "blob" && !(response.data instanceof Blob) ? new Blob([response.data], { type: response.headers["content-type"] as string }) : response.data;
     };
@@ -151,7 +152,7 @@ function createPluginHttp(config: ModelExecutionConfig, host: ScriptHost, option
 function createPluginRequest(config: ModelExecutionConfig, host: ScriptHost, options?: RequestOptions) {
     return async (requestConfig: AxiosRequestConfig & { url: string }) => {
         const url = /^https?:/i.test(requestConfig.url) ? requestConfig.url : config.baseUrl.replace(/\/+$/, "") + "/" + requestConfig.url.replace(/^\//, "");
-        const response = await traceRequest({ timeout: options?.timeout, ...requestConfig, responseType: requestConfig.responseType === "blob" ? "arraybuffer" : requestConfig.responseType, url: host.mapUrl(url), signal: options?.signal }, options?.onUpstream);
+        const response = await traceRequest({ timeout: options?.timeout, ...requestConfig, responseType: requestConfig.responseType === "blob" ? "arraybuffer" : requestConfig.responseType, url: host.mapUrl(url), signal: options?.signal }, options?.onUpstream, options?.redactReferenceLinks);
         if (response.data?.error) throw new axios.AxiosError("Model request failed", undefined, response.config, response.request, response);
         return requestConfig.responseType === "blob" && !(response.data instanceof Blob) ? new Blob([response.data], { type: response.headers["content-type"] as string }) : response.data;
     };
@@ -236,7 +237,7 @@ export async function runScript<T = unknown>(args: ScriptArgs, host: ScriptHost)
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     const main = new Function(`"use strict";\n${args.script}\nreturn typeof main === "function" ? main : undefined;`)();
     if (typeof main !== "function") throw new Error("SCRIPT_ENTRY_REQUIRED");
-    const requestOptions = { signal, onUpstream: args.onUpstream, timeout: args.capability === "image" ? modelTimingMs(args.options?.timeoutMs, DEFAULT_IMAGE_WAIT_MS) : undefined };
+    const requestOptions = { signal, onUpstream: args.onUpstream, redactReferenceLinks: args.redactReferenceLinks, timeout: args.capability === "image" ? modelTimingMs(args.options?.timeoutMs, DEFAULT_IMAGE_WAIT_MS) : undefined };
     return await main({
         capability: args.capability,
         model: config.model,

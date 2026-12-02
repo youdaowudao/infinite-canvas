@@ -113,6 +113,7 @@ export class ModelTasks {
                 const remote = record.remote!;
                 for (;;) {
                     signal.throwIfAborted();
+                    let delayMs = modelTimingMs(remote.pollIntervalMs, DEFAULT_VIDEO_POLL_MS);
                     try {
                         const result = await executeModel(this.storage, { action: "video-query", call: remote.call }, signal, onText, { taskId, remote });
                         if (typeof result === "object" && "collection" in result) {
@@ -122,8 +123,9 @@ export class ModelTasks {
                     } catch (error) {
                         signal.throwIfAborted();
                         if (!isTemporaryVideoQueryError(error)) throw error;
+                        delayMs = Math.max(delayMs, error.retryAfterMs ?? 0);
                     }
-                    await delay(modelTimingMs(remote.pollIntervalMs, DEFAULT_VIDEO_POLL_MS), undefined, { signal });
+                    await delay(delayMs, undefined, { signal });
                 }
             } catch (error) {
                 await pendingWrite.catch(() => {});

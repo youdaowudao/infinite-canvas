@@ -15,7 +15,7 @@ export async function fetchChannelModels(baseUrl: string, apiKey: string, format
             signal,
         });
         if (response.data.error) throw new axios.AxiosError("Model list failed", undefined, response.config, response.request, response);
-        if (onVideoModels && format === "openai") {
+        if (onVideoModels && format === "openai" && response.data.video_catalog !== "temporarily_unavailable") {
             const models = Array.isArray(response.data.data) ? response.data.data : [];
             const specs = new Map<string, VideoRelaySpec>();
             for (const item of models) {

@@ -7,7 +7,7 @@ import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { CanvasDialog } from "./canvas-dialog";
 
 import { ModelPicker } from "@workbench/components/model-picker";
-import { defaultConfig, resolveModelForCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@workbench/stores/use-config-store";
+import { defaultConfig, defaultVideoReferenceMode, resolveModelForCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@workbench/stores/use-config-store";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { computeMediaSize, inferMediaScale } from "@workbench/lib/media-size";
 import { getNodeDefinition } from "@workbench/lib/canvas/node-registry";
@@ -198,7 +198,7 @@ function buildNodeConfig(globalConfig: AiConfig, node: ReadonlyCanvasNode, mode:
         vquality: node.metadata?.vquality || globalConfig.vquality || defaultConfig.vquality,
         videoGenerateAudio: node.metadata?.generateAudio || globalConfig.videoGenerateAudio || defaultConfig.videoGenerateAudio,
         videoWatermark: node.metadata?.watermark || globalConfig.videoWatermark || defaultConfig.videoWatermark,
-        videoMode: node.metadata?.videoMode || globalConfig.videoMode || defaultConfig.videoMode,
+        videoMode: node.metadata?.videoMode || (mode === "video" ? defaultVideoReferenceMode(globalConfig, resolveModelForCapability(globalConfig, node.metadata?.model, mode)) : globalConfig.videoMode || defaultConfig.videoMode),
         audioVoice: node.metadata?.audioVoice || globalConfig.audioVoice || defaultConfig.audioVoice,
         audioFormat: node.metadata?.audioFormat || globalConfig.audioFormat || defaultConfig.audioFormat,
         audioSpeed: node.metadata?.audioSpeed || globalConfig.audioSpeed || defaultConfig.audioSpeed,

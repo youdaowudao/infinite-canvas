@@ -5,7 +5,7 @@ import { uploadMediaFile } from "@workbench/services/file-storage";
 import { updateGenerationRecord } from "@workbench/services/generation-records";
 import type { VideoLog } from "@workbench/services/create/logs";
 
-export type VideoChange = { status: "submitted"; task: WorkbenchVideoTask } | { status: "waiting"; error: string } | { status: "failed"; error: string } | { status: "success"; video: StoredOutputVideo };
+export type VideoChange = { status: "submitted"; task: WorkbenchVideoTask } | { status: "waiting"; error: string } | { status: "failed" | "interrupted"; error: string } | { status: "success"; video: StoredOutputVideo };
 export type VideoDelivery = { id: string; generationId: string; durationMs: number; change: VideoChange };
 
 /** 先把原件写入新键，再由调用方写入生成记录。 */
@@ -22,6 +22,6 @@ export function saveVideoChange({ id, generationId, durationMs, change }: VideoD
         if (change.status === "submitted") return { ...row, task: change.task };
         if (change.status === "waiting") return { ...row, error: change.error, durationMs };
         const { task, error, ...history } = row;
-        return change.status === "failed" ? { ...history, status: "failed", error: change.error, durationMs } : { ...history, status: "success", video: change.video, durationMs };
+        return change.status === "failed" || change.status === "interrupted" ? { ...history, status: change.status, error: change.error, durationMs } : { ...history, status: "success", video: change.video, durationMs };
     });
 }

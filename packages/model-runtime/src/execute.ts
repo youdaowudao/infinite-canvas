@@ -3,7 +3,7 @@ import { ModelExecutionError, modelErrorMessages, type ModelErrorCode } from "@i
 import type { CallScript, ModelCapability } from "@infinite-canvas/shared/models";
 import type { ModelExecutionConfig } from "@infinite-canvas/shared/model-execution";
 import { builtinCallScripts } from "./call-scripts/builtin.js";
-import { normalizePluginImages, runScript, type ScriptArgs, type ScriptHost } from "./script.js";
+import { normalizePluginImages, redactReferenceLinks, runScript, type ScriptArgs, type ScriptHost } from "./script.js";
 import { audioPluginBlob, videoPluginResult, type VideoScriptResult } from "./media.js";
 
 export type ModelAction = "image" | "audio" | "text" | "video" | "video-query";
@@ -60,7 +60,10 @@ export function toModelError(error: unknown, proxied?: ScriptHost["proxied"]) {
     else if (status === 503) code = "MODEL_BUSY";
     else if (networkCode === "ECONNABORTED" || networkCode === "ETIMEDOUT") code = "MODEL_TIMEOUT";
     else if (axios.isAxiosError(error) && !error.response) code = "MODEL_NETWORK";
-    return new ModelExecutionError(code, getModelErrorMessage(response?.data) ?? (axios.isAxiosError(error) ? error.message : undefined));
+    const retryAfter = axios.isAxiosError(error) && status === 429 ? String(error.response?.headers?.["retry-after"] ?? "") : "";
+    const delay = /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
+    return new ModelExecutionError(code, getModelErrorMessage(response?.data) ?? (axios.isAxiosError(error) ? error.message : undefined),
+        Number.isFinite(delay) && delay > 0 && delay <= 2_147_483_647 ? delay : undefined);
 }
 
 export function assertCallScript(saved: SavedCallScripts, call: ModelRun["call"], capability: ModelCapability) {
@@ -83,6 +86,7 @@ export async function executeModel<A extends ModelAction>(run: ModelRun & { acti
         result = await runScript({
             ...inputs,
             capability,
+            redactReferenceLinks: run.call.scriptId === "usegoodai-video",
             script: run.call.script,
             config: run.config,
             prompt: run.prompt,
@@ -94,9 +98,14 @@ export async function executeModel<A extends ModelAction>(run: ModelRun & { acti
         }, host);
     } catch (error) {
         if (action === "video-query" && axios.isAxiosError(error) && error.response?.status === 200 && error.response.data?.error) {
-            return { status: "failed", message: getModelErrorMessage(error.response.data) } as ModelResults[A];
+            const message = getModelErrorMessage(error.response.data);
+            return { status: "failed", message: message && run.call.scriptId === "usegoodai-video" ? redactReferenceLinks(message) : message } as ModelResults[A];
         }
-        throw toModelError(error, host.proxied);
+        const mapped = toModelError(error, host.proxied);
+        if (run.call.scriptId === "usegoodai-video" && mapped instanceof ModelExecutionError && mapped.detail) {
+            throw new ModelExecutionError(mapped.code, redactReferenceLinks(mapped.detail), mapped.retryAfterMs);
+        }
+        throw mapped;
     }
     signal?.throwIfAborted();
     return await normalizeResult(action, result, run, host) as ModelResults[A];
@@ -126,7 +135,10 @@ async function normalizeResult(action: ModelAction, result: unknown, run: ModelR
     }
     const state = result as { status?: string; result?: unknown };
     if (state?.status === "pending") return { status: "pending" };
-    if (state?.status === "failed") return { status: "failed", message: getModelErrorMessage(state) };
+    if (state?.status === "failed") {
+        const message = getModelErrorMessage(state);
+        return { status: "failed", message: message && run.call.scriptId === "usegoodai-video" ? redactReferenceLinks(message) : message };
+    }
     if (state?.status === "completed") return { status: "completed", result: videoPluginResult(state.result) };
     throw new ModelExecutionError("MODEL_RESULT_MISSING");
 }

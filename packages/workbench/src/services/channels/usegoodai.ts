@@ -255,7 +255,7 @@ export async function connectUseGoodAI(data: UseGoodAIConnect, guard: AccountGua
                 }
                 const merged = new Map(group.models.map((item) => [item.name, item]));
                 for (const item of previous?.models ?? []) {
-                    if (item.name !== modelId && names.includes(item.name) && (purpose === "text" || item.capability === "text")) {
+                    if (item.name !== modelId && names.includes(item.name) && item.capability !== "video" && merged.get(item.name)?.capability !== "video" && (purpose === "text" || item.capability === "text")) {
                         merged.set(item.name, item);
                     }
                 }

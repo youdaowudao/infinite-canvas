@@ -8,6 +8,9 @@ import { readMediaBlob, uploadMediaFile, type UploadedFile } from "@workbench/se
 import { boolConfig, channelWrites, encodeGroupModel, findGroupModel, resolveModelRequestConfig, type AiConfig } from "@workbench/stores/use-config-store";
 import { callScriptsReady } from "@workbench/stores/use-call-script-store";
 import { models } from "./models/runtime";
+import { network } from "@workbench/services/network/runtime";
+import { defaultCallScriptId } from "@workbench/lib/model-utils";
+import { readUseGoodAIVideoSpec } from "./usegoodai-video-references";
 import type { ModelRequestOptions, VideoGenerationResult, VideoGenerationTask, VideoGenerationTaskState } from "./models/types";
 import type { ReferenceImage } from "@workbench/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@workbench/types/media";
@@ -35,7 +38,7 @@ export async function waitForVideoGenerationTask(config: AiConfig | (() => Promi
         catch (error) {
             options?.signal?.throwIfAborted();
             if (!isTemporaryVideoQueryError(error) || models.tasks) throw error;
-            await delay(modelTimingMs(Number(current.videoPollSeconds) * 1000, DEFAULT_VIDEO_POLL_MS), options?.signal);
+            await delay(Math.max(modelTimingMs(Number(current.videoPollSeconds) * 1000, DEFAULT_VIDEO_POLL_MS), error.retryAfterMs ?? 0), options?.signal);
             continue;
         }
         if (state.status === "completed") return state.result;
@@ -59,14 +62,22 @@ export function isLocalVideoPending(error: unknown) {
 export async function createVideoGenerationTask(config: AiConfig, prompt: string, references: ReferenceImage[] = [], options?: VideoMediaOptions): Promise<VideoGenerationTask> {
     await Promise.all([callScriptsReady, channelWrites.flush()]);
     const model = config.model || config.videoModel;
-    const requestConfig = resolveModelRequestConfig(config, model);
+    let requestConfig = resolveModelRequestConfig(config, model);
+    if (network.kind === "browser") {
+        const item = findGroupModel(config, model)?.model;
+        if (item && (requestConfig.scriptId === "usegoodai-video" || requestConfig.scriptId === defaultCallScriptId(item.name, "video"))) {
+            const spec = await readUseGoodAIVideoSpec(requestConfig, options?.signal);
+            if (spec) requestConfig = resolveModelRequestConfig(config, model, "usegoodai-video");
+            else if (requestConfig.scriptId === "usegoodai-video") throw new ModelExecutionError("SCRIPT_REFERENCE_IMAGE_LIMIT", "主站未声明此模型的通用视频协议，请重新拉取模型目录。");
+        }
+    }
     const ratio = inferVideoRatio(config.size);
     const result = await models.createVideoTask({
         call: requestConfig, prompt,
         images: references.map((image) => ({ url: image.url || image.dataUrl, storageKey: image.storageKey })),
         videos: options?.videos?.map((video) => ({ url: video.url, storageKey: video.storageKey })),
         audios: options?.audios?.map((audio) => ({ url: audio.url, storageKey: audio.storageKey })),
-        options: { pollIntervalMs: modelTimingMs(Number(config.videoPollSeconds) * 1000, DEFAULT_VIDEO_POLL_MS), seconds: clampVideoSeconds(config.videoSeconds), size: normalizeVideoSize(config.size, config.vquality), resolution: normalizeVideoResolution(config.vquality), ratio: ratio === "auto" ? "16:9" : ratio, generateAudio: boolConfig(config.videoGenerateAudio, true), watermark: boolConfig(config.videoWatermark, false), mode: resolveVideoMode(config.videoMode, references.length) },
+        options: { pollIntervalMs: modelTimingMs(Number(config.videoPollSeconds) * 1000, DEFAULT_VIDEO_POLL_MS), seconds: clampVideoSeconds(config.videoSeconds), size: normalizeVideoSize(config.size, config.vquality), resolution: normalizeVideoResolution(config.vquality), ratio: ratio === "auto" ? "16:9" : ratio, generateAudio: boolConfig(config.videoGenerateAudio, true), watermark: boolConfig(config.videoWatermark, false), mode: requestConfig.scriptId === "usegoodai-video" ? (config.videoMode === "frames" ? "frames" : "reference") : resolveVideoMode(config.videoMode, references.length) },
     }, options);
     const identity = { model: encodeGroupModel(requestConfig.groupId, requestConfig.model), scriptId: requestConfig.scriptId, script: requestConfig.script };
     return "id" in result ? { ...identity, id: result.id } : { ...identity, id: nanoid(), result: result.result };

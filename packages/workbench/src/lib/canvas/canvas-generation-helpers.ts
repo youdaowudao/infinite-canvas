@@ -1,4 +1,4 @@
-import { defaultConfig, resolveModelForCapability, type AiConfig } from "@workbench/stores/use-config-store";
+import { defaultConfig, defaultVideoReferenceMode, resolveModelForCapability, type AiConfig } from "@workbench/stores/use-config-store";
 import { PluginError } from "@infinite-canvas/shared/plugins";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 
@@ -61,7 +61,7 @@ export function buildGenerationConfig(config: AiConfig, node: ReadonlyCanvasNode
         vquality: node?.metadata?.vquality || config.vquality || defaultConfig.vquality,
         videoGenerateAudio: node?.metadata?.generateAudio || config.videoGenerateAudio || defaultConfig.videoGenerateAudio,
         videoWatermark: node?.metadata?.watermark || config.videoWatermark || defaultConfig.videoWatermark,
-        videoMode: node?.metadata?.videoMode || config.videoMode || defaultConfig.videoMode,
+        videoMode: node?.metadata?.videoMode || (mode === "video" ? defaultVideoReferenceMode(config, resolveModelForCapability(config, node?.metadata?.model, mode)) : config.videoMode || defaultConfig.videoMode),
         audioVoice: node?.metadata?.audioVoice || config.audioVoice || defaultConfig.audioVoice,
         audioFormat: node?.metadata?.audioFormat || config.audioFormat || defaultConfig.audioFormat,
         audioSpeed: node?.metadata?.audioSpeed || config.audioSpeed || defaultConfig.audioSpeed,
@@ -81,6 +81,7 @@ export function resetWebVideoSubmission(node: CanvasNodeData): CanvasNodeData {
     delete metadata.webVideoSubmissionId;
     if (node.type === CanvasNodeType.Video && !metadata.webVideoTask) {
         metadata.status = "error";
+        metadata.webVideoSubmissionUncertain = !metadata.webVideoUpload;
         metadata.errorDetails = metadata.webVideoUpload ? "参考素材上传已中断，尚未提交视频，可重试原上传。" : "未取得视频任务编号，请先核对已提交的生成，再决定是否重新生成。";
     }
     return { ...node, metadata };

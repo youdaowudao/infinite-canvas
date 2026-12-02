@@ -6,7 +6,7 @@ import { type CanvasTheme } from "@workbench/lib/canvas-theme";
 import { normalizeGenerationOptions, visibleOptions } from "@workbench/lib/generation-options";
 import { clampVideoSeconds, computeVideoSize, inferVideoRatio, parseAspectRatio, parseVideoResolution, readVideoDimensions, VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN, videoRatioOptions } from "@workbench/lib/media-size";
 import { ArrowLeftRight } from "lucide-react";
-import { type AiConfig } from "@workbench/stores/use-config-store";
+import { findGroupModel, type AiConfig } from "@workbench/stores/use-config-store";
 
 const videoModeOptions = [
     { value: "frames", label: "首尾帧模式" },
@@ -33,6 +33,9 @@ type VideoSettingsPanelProps = {
 export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: VideoSettingsPanelProps) {
     const seconds = Number(clampVideoSeconds(config.videoSeconds || "6"));
     const videoMode = normalizeVideoModeValue(config.videoMode);
+    const selectedModel = findGroupModel(config, config.model)?.model;
+    const spec = (selectedModel?.capability === "video" ? selectedModel : findGroupModel(config, config.videoModel)?.model)?.videoSpec;
+    const framesSupported = !spec || spec.combinations.some((combo) => combo.references.allow_first_frame === true);
     const resolution = parseVideoResolution(config.vquality);
     const selectedRatio = inferVideoRatio(config.videoSize || "auto");
     const dimensions = readVideoDimensions(config.videoSize || "auto", resolution, selectedRatio);
@@ -97,7 +100,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
             <SettingGroup title="模式" color={theme.node.muted}>
                 <div className="grid grid-cols-2 gap-2.5">
                     {videoModeOptions.map((item) => (
-                        <OptionPill key={item.value} selected={videoMode === item.value} theme={theme} onClick={() => onConfigChange("videoMode", item.value)}>
+                        <OptionPill key={item.value} selected={videoMode === item.value} disabled={item.value === "frames" && !framesSupported} theme={theme} onClick={() => onConfigChange("videoMode", item.value)}>
                             {item.label}
                         </OptionPill>
                     ))}

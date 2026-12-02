@@ -274,13 +274,19 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
             options.onStarted?.();
             const fingerprint = taskId ? undefined : await videoChannelFingerprint(requestConfig, requestConfig.model, log.generationId);
             let task: VideoGenerationTask;
+            let submittingMainRelay = false;
             try {
-                task = await createVideoGenerationTask(requestConfig, options.prompt, options.references, { signal, taskId, target: { page: "video", recordId: log.id } });
+                task = await createVideoGenerationTask(requestConfig, options.prompt, options.references, {
+                    signal, taskId, target: { page: "video", recordId: log.id },
+                    ...(!taskId ? { beforeSubmit: async () => { submittingMainRelay = true; } } : {}),
+                });
             } catch (error) {
                 if (signal?.aborted) return;
                 const pending = models.tasks && isLocalVideoPending(error);
                 const detail = error instanceof ModelExecutionError || isVideoTaskFailed(error) ? (error as Error).message : "视频生成未完成，请检查生成设置后重试。";
-                await deliverVideo(log, makeVideoDelivery(log, pending ? { status: "waiting", error: detail } : { status: "failed", error: detail }));
+                const change: VideoChange = pending ? { status: "waiting", error: detail } : submittingMainRelay
+                    ? { status: "interrupted", error: detail + "。提交结果未确认，请先在主站核对原任务。" } : { status: "failed", error: detail };
+                await deliverVideo(log, makeVideoDelivery(log, change));
                 toast.error(detail, workbenchMessageOptions.error);
                 return;
             }

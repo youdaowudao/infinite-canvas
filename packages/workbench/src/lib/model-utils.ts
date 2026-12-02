@@ -36,11 +36,11 @@ export function detectChannelModel(name: string) {
     return { name, capability, scriptId: defaultCallScriptId(name, capability) };
 }
 
-/** 主站已声明视频转发协议时优先使用目录信息；旧目录的通用 Videos 默认也走本站 JSON。 */
+/** 仅将目录明确声明的通用视频模型匹配至主站 JSON 协议。 */
 export function detectUseGoodAIModel(name: string, videoModels?: ReadonlyMap<string, VideoRelaySpec>) {
     const model = detectChannelModel(name);
     const videoSpec = videoModels?.get(name);
-    return videoSpec || model.scriptId === "openai-video"
+    return videoSpec
         ? { name, capability: "video" as const, scriptId: "usegoodai-video", ...(videoSpec ? { videoSpec } : {}) } : model;
 }
 

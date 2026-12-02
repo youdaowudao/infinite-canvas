@@ -66,6 +66,7 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel }: {
             request.current?.abort();
             setFetched(null);
             setLoading(false);
+            if (group && value.apiKey !== group.apiKey) value = { ...value, models: group.models.map(({ videoSpec: _spec, ...model }) => model) };
         }
         onChange({ ...channel, groups: group ? channel.groups.map((item) => item.id === groupId ? { ...item, ...value } : item) : [createModelGroup({ name: "默认分组", ...value })] });
     };
@@ -83,7 +84,20 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel }: {
     };
     const addModels = (names: string[], videoModels?: ReadonlyMap<string, VideoRelaySpec>) => {
         const current = useConfigStore.getState().config.channels.find((item) => item.id === channel.id)!;
-        onChange({ ...current, groups: current.groups.map((item) => item.id === groupId ? { ...item, models: [...item.models, ...names.filter((name) => !item.models.some((model) => model.name === name)).map((name) => network.kind === "browser" ? detectUseGoodAIModel(name, videoModels) : detectChannelModel(name))] } : item) });
+        const active = current.groups.find((item) => item.id === groupId);
+        if (!active) return;
+        const refreshed = active.models.map((model) => {
+            if (!videoModels) return model;
+            const { videoSpec: _previous, ...existing } = model;
+            const spec = videoModels.get(model.name);
+            if (!spec) return existing;
+            const detected = detectUseGoodAIModel(model.name, videoModels);
+            return model.scriptId === defaultCallScriptId(model.name, model.capability) || model.scriptId === "usegoodai-video"
+                ? { ...existing, ...detected } : { ...existing, videoSpec: spec };
+        });
+        const next = [...refreshed, ...names.filter((name) => !active.models.some((model) => model.name === name))
+            .map((name) => network.kind === "browser" ? detectUseGoodAIModel(name, videoModels) : detectChannelModel(name))];
+        if (JSON.stringify(next) !== JSON.stringify(active.models)) onChange({ ...current, groups: current.groups.map((item) => item.id === groupId ? { ...item, models: next } : item) });
         setSearch("");
     };
     const addManual = () => {
@@ -108,6 +122,7 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel }: {
             if (!models.length) {
                 toast.info("未获取到可用模型", workbenchMessageOptions.info);
             } else if (models.length > 5) {
+                if (videoModels) addModels([], videoModels);
                 setFetched({ models, videoModels, trigger, signal: controller.signal });
             } else {
                 addModels(models, videoModels);

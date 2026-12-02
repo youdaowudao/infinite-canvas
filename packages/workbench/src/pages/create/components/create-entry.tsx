@@ -122,7 +122,7 @@ function VideoResults({ log, actions }: { log: VideoLog; actions: CreateEntryAct
     if (log.status === "pending") return <div className="max-w-[480px]"><div className="grid aspect-video place-items-center rounded-xl border border-dashed p-5 text-center text-sm text-muted-foreground">{log.error || "等待查询结果"}<Button className="mt-3" variant="outline" size="xs" onClick={() => actions.onWaitVideo(log)}>查询原任务</Button></div></div>;
     return (
         <div className="max-w-[480px]">
-            <ResultMessage tone="error" text={log.status === "interrupted" ? "页面已重新打开，无法确认这次生成的结果。" : log.error || "生成失败"} />
+            <ResultMessage tone="error" text={log.error || (log.status === "interrupted" ? "页面已重新打开，无法确认这次生成的结果。" : "生成失败")} />
             <div className="mt-2 flex gap-1">
                 <Button variant="ghost" size="xs" onClick={() => actions.onRegenerate(log)}>重新生成</Button>
             </div>

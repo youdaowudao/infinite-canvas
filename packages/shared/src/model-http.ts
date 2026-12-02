@@ -35,6 +35,7 @@ export const modelErrorMessages = {
     SCRIPT_STORAGE_PUBLIC_URL_REQUIRED: "请在「对象存储」中填写可公开访问的地址，本机或内网地址无法用于生成。",
     SCRIPT_REFERENCE_IMAGE_LIMIT: "所选视频规格不支持当前参考图片或图片大小，请调整素材。",
     SCRIPT_REFERENCE_UPLOAD_FAILED: "参考素材上传或确认失败，视频尚未提交。请重试原上传。",
+    SCRIPT_REFERENCE_UPLOAD_REJECTED: "原素材上传批次无法继续，视频尚未提交。请调整素材后重试。",
     SCRIPT_REFERENCE_UPLOAD_EXPIRED: "参考素材上传批次已过期，视频尚未提交。请重试开始新批次。",
     SCRIPT_STORAGE_UPLOAD_FAILED: "参考素材上传失败，请检查对象存储地址、密钥、写入权限和跨域设置后重试。",
     SCRIPT_VIDEO_REFERENCES_UNSUPPORTED: "此调用方式不支持当前参考素材组合，请按脚本说明调整素材或更换调用方式。",
@@ -52,11 +53,11 @@ export type ModelErrorCode = keyof typeof modelErrorMessages;
 
 /** detail 为模型服务返回的错误说明，有则直接展示，否则展示错误码文案。 */
 export class ModelExecutionError extends Error {
-    constructor(public code: ModelErrorCode, public detail?: string) { super(detail ?? modelErrorMessages[code]); }
+    constructor(public code: ModelErrorCode, public detail?: string, public retryAfterMs?: number) { super(detail ?? modelErrorMessages[code]); }
 }
 
-export function isTemporaryVideoQueryError(error: unknown) {
-    return error instanceof ModelExecutionError && ["MODEL_NETWORK", "MODEL_TIMEOUT", "MODEL_BAD_GATEWAY", "MODEL_BUSY"].includes(error.code);
+export function isTemporaryVideoQueryError(error: unknown): error is ModelExecutionError {
+    return error instanceof ModelExecutionError && ["MODEL_NETWORK", "MODEL_TIMEOUT", "MODEL_BAD_GATEWAY", "MODEL_BUSY", "MODEL_LIMITED"].includes(error.code);
 }
 
 export type ModelMediaInput = { url?: string; storageKey?: string };

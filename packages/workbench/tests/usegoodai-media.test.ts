@@ -78,3 +78,52 @@ test("参考图按所选规格校验真实解码字节，不能混用另一档�
     assert.doesNotThrow(() => validateUseGoodAIImages(spec, [inline(5)], 0, 0, { ...options, resolution: "480p" }));
     assert.throws(() => validateUseGoodAIImages(spec, [inline(1), inline(1)], 1, 1, options), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
 });
+
+
+test("永久批次冲突不可恢复，且不上传文件", async (t) => {
+    let requests = 0;
+    t.mock.method(globalThis, "fetch", async () => {
+        requests++;
+        return json({ code: "batch_conflict", message: "批次文件不匹配" }, 409);
+    });
+    await assert.rejects(uploadUseGoodAIReferences(files, "test-key", { id: "original", resume: true }), { code: "SCRIPT_REFERENCE_UPLOAD_REJECTED" });
+    assert.equal(requests, 1);
+});
+
+test("拒绝非协议请求头，不把鉴权信息传给存储服务", async (t) => {
+    let requests = 0;
+    t.mock.method(globalThis, "fetch", async () => {
+        requests++;
+        const invalid = pending(1);
+        return json(batch("pending", [{ ...invalid, put: { ...invalid.put, headers: { ...invalid.put.headers, Authorization: "synthetic-forbidden" } } }, pending(2)]));
+    });
+    await assert.rejects(uploadUseGoodAIReferences(files, "test-key", { id: "client-1", resume: false }), { code: "SCRIPT_REFERENCE_UPLOAD_FAILED" });
+    assert.equal(requests, 1);
+});
+
+test("仅续领明确未见且授权已过期的原素材", async (t) => {
+    let checks = 0;
+    const calls: string[] = [];
+    const expired = { upload_id: "file-2", index: 2, state: "pending" };
+    t.mock.method(globalThis, "fetch", async (url: string, options?: RequestInit) => {
+        calls.push(url);
+        if (url === root) return json(batch("pending", [confirmed(1), expired]));
+        if (url === root + "/batch-1/complete") {
+            checks++;
+            if (checks === 1) return json(batch("pending", [confirmed(1), expired]));
+            if (checks === 2) {
+                assert.deepEqual(JSON.parse(options!.body as string), { upload_ids: ["file-2"], renew_upload_ids: ["file-2"] });
+                return json(batch("pending", [confirmed(1), pending(2)]));
+            }
+            return json(batch("ready", [confirmed(1), confirmed(2)]));
+        }
+        return new Response(null, { status: 200 });
+    });
+    await uploadUseGoodAIReferences(files, "test-key", { id: "original", resume: true });
+    assert.deepEqual(calls.filter((url) => !url.startsWith(root)), [pending(2).put.url]);
+});
+
+test("普通参考图可用不等于开放首尾帧", () => {
+    assert.throws(() => validateUseGoodAIImages(spec, [inline(1)], 0, 0, { ...options, mode: "frames" }), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
+    assert.throws(() => validateUseGoodAIImages(spec, ["https://cdn.example/image.png"], 0, 0, { ...options, mode: "frames" }), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
+});

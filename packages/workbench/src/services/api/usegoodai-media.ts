@@ -49,9 +49,13 @@ export async function uploadUseGoodAIReferences(files: Blob[], apiKey: string, r
         signal?.throwIfAborted();
         if (response.status === 410) throw new ModelExecutionError("SCRIPT_REFERENCE_UPLOAD_EXPIRED");
         if (!response.ok) {
+            const code = body?.code ?? body?.error?.code ?? body?.error?.type;
             const detail = typeof body?.message === "string" ? body.message : typeof body?.error?.message === "string" ? body.error.message : undefined;
             // 上传地址及签名只用于传输，不进入错误提示或诊断记录。
             const message = detail?.replace(/https?:\/\/[^\s]+/gi, "[素材地址]");
+            if (response.status === 409 && ["batch_conflict", "object_mismatch"].includes(code)) {
+                throw new ModelExecutionError("SCRIPT_REFERENCE_UPLOAD_REJECTED", message ? `参考素材：${message}（视频尚未提交，原批次不可继续）` : undefined);
+            }
             throw failed(message ? `参考素材：${message}（视频尚未提交）` : undefined);
         }
         const decoded = batchSchema.safeParse(body);
@@ -79,11 +83,21 @@ export async function uploadUseGoodAIReferences(files: Blob[], apiKey: string, r
         if (batch.state !== "ready") {
             for (const file of batch.files) {
                 signal?.throwIfAborted();
-                if (file.state !== "pending" || !file.put || Date.now() >= Date.parse(file.put.expires_at)) continue;
+                if (file.state !== "pending" || !file.put) continue;
+                const expires = Date.parse(file.put.expires_at);
+                if (!Number.isFinite(expires)) throw failed("主站返回的上传授权期限无效，视频尚未提交。");
+                if (Date.now() >= expires) continue;
+                let headers: Headers;
+                try { headers = new Headers(file.put.headers); }
+                catch { throw failed("主站返回的上传授权请求头不符合协议，视频尚未提交。"); }
+                if ([...headers.keys()].some((name) => name !== "content-type" && name !== "if-none-match") ||
+                    headers.get("content-type") !== files[file.index - 1].type || headers.get("if-none-match") !== "*") {
+                    throw failed("主站返回的上传授权请求头不符合协议，视频尚未提交。");
+                }
                 try {
                     await fetch(file.put.url, {
                         method: "PUT",
-                        headers: file.put.headers,
+                        headers,
                         body: files[file.index - 1],
                         credentials: "omit",
                         redirect: "error",

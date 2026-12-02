@@ -24,7 +24,7 @@ import { network } from "@workbench/services/network/runtime";
 import { readImageBlob } from "@workbench/services/image-storage";
 import { readMediaBlob } from "@workbench/services/file-storage";
 import { saveGeneratedAsset } from "@workbench/stores/use-asset-store";
-import { findGroupModel, useConfigStore, useEffectiveConfig, type AiConfig } from "@workbench/stores/use-config-store";
+import { findGroupModel, defaultVideoReferenceMode, useConfigStore, useEffectiveConfig, type AiConfig } from "@workbench/stores/use-config-store";
 import { nanoid } from "nanoid";
 import { takeCreateDraft } from "@workbench/services/create/draft";
 import type { ReferenceImage } from "@workbench/types/image";
@@ -76,7 +76,7 @@ export default function CreatePage() {
     const update = useCallback((id: string, updater: (log: CreateLog) => CreateLog) => setLogs((items) => items.map((item) => item.id === id ? updater(item) : item)), []);
     const remove = useCallback((ids: string[]) => setLogs((items) => items.filter((item) => !ids.includes(item.id))), []);
     const [runtimeOptions, setRuntimeOptions] = useState<RuntimeOptions>({});
-    const generationConfig = useMemo(() => ({ ...effectiveConfig, ...runtimeOptions }), [effectiveConfig, runtimeOptions]);
+    const generationConfig = useMemo(() => ({ ...effectiveConfig, videoMode: defaultVideoReferenceMode(effectiveConfig, effectiveConfig.videoModel), ...runtimeOptions }), [effectiveConfig, runtimeOptions]);
     const updateCreateConfig = useCallback(<K extends Exclude<keyof AiConfig, "channels">>(key: K, value: AiConfig[K]) => {
         if (isRuntimeOptionKey(key)) setRuntimeOptions((current) => ({ ...current, [key]: value }));
         else updateConfig(key, value);
@@ -373,6 +373,8 @@ export default function CreatePage() {
 
     const regenerate = async (log: CreateLog) => {
         if (running) return;
+        if (log.kind === "video" && log.status === "interrupted" &&
+            !window.confirm("上次视频提交结果未确认。请先在主站核对原任务，是否确认重新提交？")) return;
         touched.current = true;
         setType(log.kind);
         setPrompt(log.prompt);

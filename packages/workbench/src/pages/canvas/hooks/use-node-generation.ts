@@ -59,7 +59,7 @@ function applyGeneratedVideo(item: CanvasNodeData, video: UploadedFile, extra: C
         width: videoSize.width,
         height: videoSize.height,
         position: { x: item.position.x + item.width / 2 - videoSize.width / 2, y: item.position.y + item.height / 2 - videoSize.height / 2 },
-        metadata: { ...item.metadata, ...videoMetadata(video), webVideoSubmissionId: undefined, webVideoUpload: undefined, webVideoTask: undefined, ...extra },
+        metadata: { ...item.metadata, ...videoMetadata(video), webVideoSubmissionId: undefined, webVideoSubmissionUncertain: undefined, webVideoUpload: undefined, webVideoTask: undefined, ...extra },
     };
 }
 
@@ -172,11 +172,16 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
         setGenerationNodes((nodes) => nodes.map((node) => {
             if (node.id !== nodeId) return node;
             const reset = resetWebVideoSubmission(node);
-            const uploadError = error instanceof ModelExecutionError && ["SCRIPT_REFERENCE_IMAGE_LIMIT", "SCRIPT_REFERENCE_UPLOAD_FAILED", "SCRIPT_REFERENCE_UPLOAD_EXPIRED",
+            const uploadError = error instanceof ModelExecutionError && ["SCRIPT_REFERENCE_IMAGE_LIMIT", "SCRIPT_REFERENCE_UPLOAD_FAILED", "SCRIPT_REFERENCE_UPLOAD_EXPIRED", "SCRIPT_REFERENCE_UPLOAD_REJECTED",
                 "SCRIPT_STORAGE_REQUIRED", "SCRIPT_STORAGE_PUBLIC_URL_REQUIRED", "SCRIPT_STORAGE_UPLOAD_FAILED", "MODEL_REFERENCE_MISSING", "SCRIPT_REFERENCE_READ_FAILED"].includes(error.code);
-            if (!uploadError) return reset;
-            return { ...reset, metadata: { ...reset.metadata, status: NODE_STATUS_ERROR, errorDetails: generationErrorMessage(error),
-                webVideoUpload: error.code === "SCRIPT_REFERENCE_UPLOAD_EXPIRED" ? undefined : reset.metadata?.webVideoUpload } };
+            if (!uploadError) {
+                if (reset.metadata?.webVideoSubmissionUncertain && error instanceof Error && !isGenerationCanceled(error)) {
+                    return { ...reset, metadata: { ...reset.metadata, errorDetails: error.message + "。提交结果未确认，请先在主站核对原任务。" } };
+                }
+                return reset;
+            }
+            return { ...reset, metadata: { ...reset.metadata, webVideoSubmissionUncertain: undefined, status: NODE_STATUS_ERROR, errorDetails: generationErrorMessage(error),
+                webVideoUpload: error.code === "SCRIPT_REFERENCE_UPLOAD_EXPIRED" || error.code === "SCRIPT_REFERENCE_UPLOAD_REJECTED" ? undefined : reset.metadata?.webVideoUpload } };
         }));
     }, [session, setGenerationNodes]);
 
@@ -249,12 +254,12 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             const videoTask = await createVideoGenerationTask(config, prompt, images, {
                 ...options, videos, audios,
                 ...(submissionId ? {
-                    onReferenceUpload: async () => {
+                    onReferenceUpload: async (fileDigests) => {
                         const previous = guard().metadata?.webVideoUpload;
                         const fingerprint = async (id: string) => {
                             const connection = await videoChannelFingerprint(config, config.model || config.videoModel, id);
                             return sha256(new TextEncoder().encode(JSON.stringify([projectId, nodeId, config.model || config.videoModel, connection,
-                                ...[videos, audios].map((items) => items.map(({ storageKey, url }) => storageKey ? { storageKey } : { url })),
+                                ...[videos, audios].map((items) => items.map(({ storageKey, url }) => storageKey ? { storageKey } : { url })), fileDigests,
                             ])).buffer);
                         };
                         const resume = !!previous && previous.fingerprint === await fingerprint(previous.id);
@@ -396,6 +401,8 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             const commitCanvas = (ops: CanvasDocumentOp[], nodeIds?: string[]) => commitHostTransaction(commandContext.canvas!, ops, nodeIds ? { selection: { nodeIds, connectionId: null } } : undefined);
             const sourceNode = nodesRef.current.find((node) => node.id === nodeId);
             if (!sourceNode) throw new PluginError("PLUGIN_NOT_FOUND");
+            if (mode === "video" && sourceNode.metadata?.webVideoSubmissionUncertain &&
+                !window.confirm("上次视频提交结果未确认。请先在主站核对原任务，是否确认重新提交？")) return;
             const definition = getNodeDefinition(sourceNode.type);
             if ((definition?.useBuiltinPanel && definition.useBuiltinPanel.mode !== mode) || sourceNode.type === CanvasNodeType.Group) throw new PluginError("PLUGIN_OPERATION_FAILED");
             const generationConfig = buildGenerationConfig(effectiveConfig, sourceNode, mode);
@@ -567,7 +574,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
 
                 if (mode === "video") {
                     const metadata = {
-                        webVideoSubmissionId, webVideoUpload: undefined, webVideoTask: undefined, model: generationConfig.model, size: generationConfig.size,
+                        webVideoSubmissionId, webVideoSubmissionUncertain: undefined, webVideoUpload: undefined, webVideoTask: undefined, model: generationConfig.model, size: generationConfig.size,
                         seconds: generationConfig.videoSeconds, vquality: generationConfig.vquality, generateAudio: generationConfig.videoGenerateAudio,
                         watermark: generationConfig.videoWatermark, videoMode: generationConfig.videoMode, references: generationReferences(generationContext),
                     };
@@ -688,6 +695,8 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
         async (node: CanvasNodeData, commandContext: CommandContext, imageId?: string) => {
             const commitCanvas = (ops: CanvasDocumentOp[]) => commitHostTransaction(commandContext.canvas!, ops);
             const retryTarget = resolveNodeRetryTarget(projectId, node, imageId, Boolean(models.tasks));
+            if (retryTarget.kind === "generate" && node.metadata?.webVideoSubmissionUncertain &&
+                !window.confirm("上次视频提交结果未确认。请先在主站核对原任务，是否确认重新提交？")) return;
             if (retryTarget.kind === "tasks") {
                 if (generationRequestsRef.current.has(node.id)) throw new PluginError("PLUGIN_INACTIVE");
                 const controller = startGenerationRequest(node.id, retryTarget.bindings[0].sourceId, node.id, new AbortController(), commandContext.signal);
@@ -742,7 +751,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
 
             let resultAccepted = false;
             try {
-                commitCanvas([{ type: "update_node", id: node.id, metadata: { status: NODE_STATUS_LOADING, errorDetails: undefined, webVideoSubmissionId, images: node.metadata?.images?.map((image) => image.id === imageId ? { ...image, status: NODE_STATUS_LOADING, errorDetails: undefined } : image) } }]);
+                commitCanvas([{ type: "update_node", id: node.id, metadata: { status: NODE_STATUS_LOADING, errorDetails: undefined, webVideoSubmissionUncertain: undefined, webVideoSubmissionId, images: node.metadata?.images?.map((image) => image.id === imageId ? { ...image, status: NODE_STATUS_LOADING, errorDetails: undefined } : image) } }]);
                 const saved = node.metadata?.references && (hasSavedImageMetadata || node.type === CanvasNodeType.Video) ? resolveMetadataReferences(node.metadata.references) : undefined;
                 const retryImages = saved?.images ?? (useReferenceImages ? (context?.referenceImages.length ? context.referenceImages : sourceNodeReferenceImages(node, commandContext.scope)) : []);
                 if (hasSavedImageMetadata && useReferenceImages && !saved?.images.length) throw new Error("参考图片已丢失，无法继续重试");

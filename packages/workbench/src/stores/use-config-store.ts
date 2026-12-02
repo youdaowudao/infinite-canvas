@@ -262,6 +262,13 @@ export function encodeGroupModel(groupId: string, model: string) {
     return `${groupId}${GROUP_MODEL_SEPARATOR}${model}`;
 }
 
+/** 主站通用视频的新增普通参考默认用数组；显式节点/创作设置仍优先。 */
+export function defaultVideoReferenceMode(config: AiConfig, value: string) {
+    const model = findGroupModel(config, value)?.model;
+    return network?.kind === "browser" && (model?.scriptId === "usegoodai-video" || model?.scriptId === "openai-video")
+        ? "reference" : config.videoMode || defaultConfig.videoMode;
+}
+
 export function decodeGroupModel(value: string) {
     const index = value.indexOf(GROUP_MODEL_SEPARATOR);
     if (index < 0) return null;
@@ -406,10 +413,7 @@ export function showUseGoodAIChannels(account?: UseGoodAIAccount, { allowAutomat
         const activeTextPreferenceRevision = account?.textPreferenceRevision;
         const textModel = state.textModelPreferenceRevision === activeTextPreferenceRevision ? state.textModelPreference : "";
         const config = { ...state.config, textModel };
-        const managed = (account?.channels ?? []).map((channel) => ({ ...channel, groups: channel.groups.map((group) => ({
-            ...group, models: group.models.map((model) => model.capability === "video" && model.scriptId === "openai-video"
-                ? { ...model, scriptId: "usegoodai-video" } : model),
-        })) }));
+        const managed = account?.channels ?? [];
         for (const key of ["imageModel", "videoModel", "textModel", "audioModel"] as const) {
             const value = decodeGroupModel(config[key]);
             if (value && isUseGoodAIManagedId(value.groupId) &&
