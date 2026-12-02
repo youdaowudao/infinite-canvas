@@ -11,8 +11,8 @@ import { loadWorkspaceConfig } from "../stores/use-workspace-config-store";
 import { initializeStorageInspection } from "../services/storage-inspection/runtime";
 import { createBrowserStorageInspection } from "../services/storage-inspection/browser";
 
-export async function startBrowser(beforeWorkbench: () => Promise<void>) {
-    await prepareBrowserStorage();
+export async function startBrowser(beforeWorkbench: () => Promise<void>, onStorageBlocked?: () => void) {
+    await prepareBrowserStorage(onStorageBlocked);
     const storage = createBrowserStorage();
     initializeStorage(storage);
     initializeStorageInspection(createBrowserStorageInspection());

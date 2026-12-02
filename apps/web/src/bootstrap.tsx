@@ -21,7 +21,7 @@ registerBundledPlugin({
     infiniteCanvas: { id: "themes", name: themesMeta.name, client: "dist/client.js" },
 }, async () => (await import("canvas-plugin-themes/src/plugin")).default);
 
-export function mountWeb(incompleteMigration: boolean) {
+export function mountWeb(incompleteMigration: boolean, connectionUnavailable: boolean) {
     initAnalytics();
     document.body.style.fontFamily = '"SF Pro Display","SF Pro Text","PingFang SC","Microsoft YaHei","Helvetica Neue",sans-serif';
 
@@ -36,4 +36,5 @@ export function mountWeb(incompleteMigration: boolean) {
         </React.StrictMode>,
     );
     if (incompleteMigration) toast.warning("已升级可读取的旧版内容，部分记录或媒体无法完整恢复。旧版数据仍保留。");
+    if (connectionUnavailable) toast.warning("暂时无法自动连接主站，可重新加载后重试。");
 }

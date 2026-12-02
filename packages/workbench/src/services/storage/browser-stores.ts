@@ -19,10 +19,11 @@ export function pluginOwnerStore(owner: string) {
 const fixedStores = [...Object.values(browserStores), "workspace_config", "channels", pluginVideoTaskStore, localforageBlobProbe];
 
 /** 在 localforage 开始业务读取前完成结构升级，避免创建另一张表时关闭正在使用的连接。 */
-export async function prepareBrowserStorage() {
+export async function prepareBrowserStorage(onBlocked?: () => void) {
     function open(version?: number) {
         return new Promise<number | undefined>((resolve, reject) => {
             const request = indexedDB.open(appDatabase, version);
+            if (onBlocked) request.onblocked = onBlocked;
             request.onupgradeneeded = () => {
                 const db = request.result;
                 for (const store of fixedStores) if (!db.objectStoreNames.contains(store)) {

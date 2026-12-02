@@ -339,9 +339,12 @@ export function createCanvasStore(projects: StorageAdapter["projects"], preferen
             const protectedIds = new Set([...dirty.keys(), ...pending.keys(), ...dirtyPreferences.keys(), ...pendingPreferences.keys(), ...deletionTargets, ...pendingDeletions.keys(), ...discarding.keys(), ...Object.keys(get().projectDeletions)]);
             const keep = (id: string) => protectedIds.has(id) || stale(id, read) || pendingLocal(id);
             loading = (async () => {
-                const documents: CanvasDocument[] = [];
-                await projects.iterate<CanvasDocument, void>((document) => { documents.push(document); });
-                const restored = await Promise.allSettled(documents.map(restore));
+                const documents: { id: string; document: CanvasDocument }[] = [];
+                await projects.iterate<CanvasDocument, void>((document, id) => { documents.push({ id, document }); });
+                const restored = await Promise.allSettled(documents.map(async ({ id, document }) => {
+                    if (document?.id !== id) throw new StorageError("STORAGE_INVALID");
+                    return restore(document);
+                }));
                 const markers = await readDeletions();
                 const state = get();
                 const deletedProjects = [...state.deletedProjects.filter((item) => keep(item.id)), ...markers.filter((item) => !keep(item.id))];
@@ -350,18 +353,26 @@ export function createCanvasStore(projects: StorageAdapter["projects"], preferen
                 const projectDeletions = { ...state.projectDeletions };
                 const saveStatus = Object.fromEntries(Object.entries(state.saveStatus).filter(([id]) => keep(id)));
                 const loadedIds = new Set<string>();
+                let invalidRecords = false;
                 restored.forEach((result, index) => {
                     const { id } = documents[index];
                     if (keep(id)) return;
-                    if (result.status === "rejected") throw result.reason;
+                    if (result.status === "rejected") {
+                        if (!(result.reason instanceof StorageError) || result.reason.code !== "STORAGE_INVALID") throw result.reason;
+                        invalidRecords = true;
+                        return;
+                    }
                     visible.push(result.value);
                     loadedIds.add(id);
                     if (deletedIds.has(id)) projectDeletions[id] = "error";
                     saveStatus[id] = deletedIds.has(id) ? "error" : "saved";
                 });
                 for (const project of state.projects) if (!keep(project.id) && !loadedIds.has(project.id)) saved.set(project.id, "null");
-                for (const document of documents) if (loadedIds.has(document.id)) saved.set(document.id, JSON.stringify(document));
-                set({ projects: visible.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), deletedProjects, projectDeletions, saveStatus, hydrated: true, loadError: "" });
+                for (const { id, document } of documents) if (loadedIds.has(id)) saved.set(id, JSON.stringify(document));
+                set({
+                    projects: visible.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), deletedProjects, projectDeletions, saveStatus, hydrated: true,
+                    loadError: invalidRecords ? "部分画布记录无法读取。可读取的作品已加载，原记录仍保留。" : "",
+                });
             })().catch(() => {
                 set({ loadError: "画布暂时无法读取，请确认保存位置可用后重试。" });
             }).finally(() => { loading = undefined; });
