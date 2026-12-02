@@ -8,7 +8,7 @@ import type { AudioLog } from "@workbench/services/create/logs";
 export async function prepareAudioResult(id: string, result: Blob | string): Promise<StoredOutputAudio> {
     if (typeof result === "string" && !storedAssetFromUrl(result)) return { id, url: result, bytes: 0, mimeType: "", width: 0, height: 0, durationMs: 0 };
     const file = await uploadMediaFile(result, "audio");
-    return { id, storageKey: file.storageKey, bytes: file.bytes, mimeType: file.mimeType === "application/octet-stream" ? "audio/mpeg" : file.mimeType, width: 0, height: 0, durationMs: 0 };
+    return { id, storageKey: file.storageKey, bytes: file.bytes, mimeType: file.mimeType, width: 0, height: 0, durationMs: 0 };
 }
 
 export function saveAudioChange(id: string, generationId: string, durationMs: number, change: { status: "failed"; error: string } | { status: "success"; audio: StoredOutputAudio }) {

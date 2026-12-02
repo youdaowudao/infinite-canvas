@@ -1,13 +1,11 @@
-import { Check } from "lucide-react";
 import { Input } from "@infinite-canvas/plugin-sdk/ui/input";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { Textarea } from "@infinite-canvas/plugin-sdk/ui/textarea";
-import { cn } from "@infinite-canvas/plugin-sdk/ui/utils";
 import { useId, useState } from "react";
 import { DEFAULT_IMAGE_WAIT_MS, DEFAULT_VIDEO_POLL_MS, modelTimingMs } from "@infinite-canvas/shared/model-execution";
 import type { ModelCapability } from "@infinite-canvas/shared/models";
 import { ModelPicker } from "@workbench/components/model-picker";
-import { generationOptionCatalog, normalizeGenerationOptions, type GenerationOptionCategory } from "@workbench/lib/generation-options";
+import { generationOptionCatalog, isGenerationOptionValue, normalizeGenerationOptions, type GenerationOptionCategory } from "@workbench/lib/generation-options";
 import { useConfigStore } from "@workbench/stores/use-config-store";
 import styles from "./app-config-modal.module.css";
 import { SettingsNetworkSwitch } from "./settings-network-controls";
@@ -25,18 +23,10 @@ export function ConfigPreferences() {
     const updateConfig = useConfigStore((state) => state.updateConfig);
     const options = normalizeGenerationOptions(config.generationOptions);
     const updateOptions = (category: GenerationOptionCategory, next: (typeof options)[GenerationOptionCategory]) => updateConfig("generationOptions", { ...options, [category]: next });
-    const toggleOption = (category: GenerationOptionCategory, value: string) => {
-        const current = options[category];
-        const target = current.find((option) => option.value === value);
-        if (!target) return;
-        if (target.enabled && current.filter((option) => option.enabled).length <= 1) return;
-        updateOptions(category, current.map((option) => option.value === value ? { ...option, enabled: !option.enabled } : option));
-    };
     const addOption = (category: GenerationOptionCategory, value: string, label: string) => {
         const raw = value.trim();
-        if (!raw) return;
+        if (!isGenerationOptionValue(category, raw)) return false;
         const numeric = category === "imageCount" ? Number(raw) : null;
-        if (numeric !== null && (!/^\d+$/.test(raw) || numeric < 1)) return;
         const text = numeric === null ? raw : String(numeric);
         const current = options[category];
         const existing = current.find((option) => option.value === text);
@@ -45,6 +35,7 @@ export function ConfigPreferences() {
             const nextLabel = label.trim() || existing.label;
             if (!existing.enabled || nextLabel !== existing.label) updateOptions(category, current.map((option) => option.value === text ? { ...option, enabled: true, label: nextLabel } : option));
         } else updateOptions(category, [...current, { value: text, label: label.trim() || (category === "imageCount" ? `${text} 张` : text), enabled: true }]);
+        return true;
     };
     return <>
         <section aria-labelledby={sectionId} className="mb-4">
@@ -58,7 +49,7 @@ export function ConfigPreferences() {
         </section>
         <section aria-labelledby={`${sectionId}-options`} className="mb-8">
             <h3 id={`${sectionId}-options`} className="mb-1 text-sm font-semibold">生成可选项</h3>
-            <p className="mb-4 text-sm leading-[22px] text-(--channel-tertiary)">决定创作页和画布参数弹窗里出现哪些选项；具体使用哪一个仍在参数弹窗里选择。点击标签即可添加或移除，至少保留一个。</p>
+            <p className="mb-4 text-sm leading-[22px] text-(--channel-tertiary)">设置创作页和画布参数弹窗的快捷预设。全部预设可用，也可以在参数弹窗直接输入自定义值。</p>
             <div className={`${styles.channels} grid gap-x-8 gap-y-6 md:grid-cols-2`}>
                 {(Object.keys(generationOptionCatalog) as GenerationOptionCategory[]).map((category) => <OptionCategoryEditor
                     key={category}
@@ -66,9 +57,7 @@ export function ConfigPreferences() {
                     options={options[category]}
                     namePlaceholder={category === "quality" ? "中文名（如 超高）" : "名称（可选）"}
                     valuePlaceholder={optionValuePlaceholder(category)}
-                    onToggle={(value) => toggleOption(category, value)}
                     onAdd={(value, label) => addOption(category, value, label)}
-                    onRestore={() => updateOptions(category, options[category].map((option) => ({ ...option, enabled: true })))}
                 />)}
             </div>
         </section>
@@ -92,9 +81,9 @@ export function ConfigPreferences() {
             <h3 id={`${sectionId}-generation`} className="mb-2 text-sm font-semibold">画布与交互</h3>
             <div className="mb-6 min-w-0 max-w-[420px]">
                 <label htmlFor={`${sectionId}-count`} className="mb-2 block w-fit text-sm leading-[22px]">画布默认生图张数</label>
-                <Input id={`${sectionId}-count`} className="settings-network-field" type="number" min={1} max={15} aria-describedby={`${sectionId}-count-help`} value={config.canvasImageCount}
-                    onChange={(event) => updateConfig("canvasImageCount", event.target.value)} onBlur={(event) => updateConfig("canvasImageCount", normalizeImageCount(event.target.value))} />
-                <p id={`${sectionId}-count-help`} className="min-h-6 text-sm leading-[22px] text-(--channel-tertiary)">新建画布图片节点时使用；创作页张数可在输入框的参数弹窗里选择。</p>
+                <Input id={`${sectionId}-count`} className="settings-network-field" type="number" min={1} max={15} aria-describedby={`${sectionId}-count-help`}
+                    key={config.canvasImageCount} defaultValue={config.canvasImageCount} onBlur={(event) => { const value = event.currentTarget.valueAsNumber; if (Number.isSafeInteger(value) && value >= 1 && value <= 15) updateConfig("canvasImageCount", String(value)); else event.currentTarget.value = config.canvasImageCount; }} />
+                <p id={`${sectionId}-count-help`} className="min-h-6 text-sm leading-[22px] text-(--channel-tertiary)">新建画布图片节点时使用；画布单批最多 15 张，创作页最多 10 张，避免误发大量请求。</p>
             </div>
         </section>
         <div className="settings-network generation-workspace-controls mb-6 flex min-h-8 items-center justify-between gap-3">
@@ -122,60 +111,43 @@ function optionValuePlaceholder(category: GenerationOptionCategory) {
     } as Record<GenerationOptionCategory, string>)[category];
 }
 
-function OptionCategoryEditor({ label, options, namePlaceholder, valuePlaceholder, onToggle, onAdd, onRestore }: {
+function OptionCategoryEditor({ label, options, namePlaceholder, valuePlaceholder, onAdd }: {
     label: string;
     options: { value: string; label: string; enabled: boolean }[];
     namePlaceholder: string;
     valuePlaceholder: string;
-    onToggle: (value: string) => void;
-    onAdd: (value: string, label: string) => void;
-    onRestore: () => void;
+    onAdd: (value: string, label: string) => boolean;
 }) {
     const [adding, setAdding] = useState(false);
     const [name, setName] = useState("");
     const [value, setValue] = useState("");
-    const enabled = options.filter((option) => option.enabled).length;
+    const [invalid, setInvalid] = useState(false);
     const submit = (event: React.FormEvent) => {
         event.preventDefault();
         if (!value.trim()) return;
-        onAdd(value, name);
+        if (!onAdd(value, name)) { setInvalid(true); return; }
+        setInvalid(false);
         setAdding(false);
         setName("");
         setValue("");
     };
     return <div className="min-w-0">
         <div className="mb-2 flex items-center justify-between gap-2">
-            <span className="min-w-0 truncate text-sm font-medium">{label}<span className="ml-1.5 text-xs font-normal text-(--channel-tertiary)">{enabled}/{options.length}</span></span>
+            <span className="min-w-0 truncate text-sm font-medium">{label}<span className="ml-1.5 text-xs font-normal text-(--channel-tertiary)">{options.length}</span></span>
             <div className="flex shrink-0 items-center gap-1">
                 <Button type="button" variant="ghost" size="xs" onClick={() => setAdding((current) => !current)}>{adding ? "取消" : "新增"}</Button>
-                <Button type="button" variant="ghost" size="xs" disabled={enabled === options.length} onClick={onRestore}>恢复全部</Button>
             </div>
         </div>
         <div className="flex flex-wrap gap-1.5">
-            {options.map((option) => <button
-                key={option.value}
-                type="button"
-                aria-pressed={option.enabled}
-                disabled={option.enabled && enabled <= 1}
-                title={option.enabled ? enabled <= 1 ? "至少保留一个可选项" : "点击移除" : "点击添加"}
-                className={cn(
-                    "inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-xs transition disabled:cursor-not-allowed disabled:opacity-60",
-                    option.enabled ? "border-foreground/25 bg-muted text-foreground" : "border-dashed text-muted-foreground hover:border-foreground/30 hover:text-foreground",
-                )}
-                onClick={() => onToggle(option.value)}
-            >
-                {option.enabled ? <Check className="size-3" aria-hidden="true" /> : null}
+            {options.map((option) => <span key={option.value} className="inline-flex h-7 items-center rounded-full border border-foreground/15 px-2.5 text-xs text-foreground">
                 {option.label}
-            </button>)}
+            </span>)}
         </div>
         {adding ? <form className="mt-2 flex flex-wrap items-center gap-1.5" onSubmit={submit}>
             <Input className="h-8 w-32" aria-label={`${label}选项名称`} placeholder={namePlaceholder} value={name} onChange={(event) => setName(event.target.value)} />
-            <Input className="h-8 w-32" aria-label={`${label}选项值`} placeholder={valuePlaceholder} value={value} onChange={(event) => setValue(event.target.value)} />
+            <Input className="h-8 w-32" aria-label={`${label}选项值`} placeholder={valuePlaceholder} value={value} onChange={(event) => { setValue(event.target.value); setInvalid(false); }} />
             <Button type="submit" size="xs" disabled={!value.trim()}>添加</Button>
+            {invalid ? <span role="status" className="w-full text-xs text-muted-foreground">请填写符合参数格式的值，未保存该预设。</span> : null}
         </form> : null}
     </div>;
-}
-
-function normalizeImageCount(value: string) {
-    return String(Math.max(1, Math.min(15, Math.floor(Math.abs(Number(value)) || 3))));
 }

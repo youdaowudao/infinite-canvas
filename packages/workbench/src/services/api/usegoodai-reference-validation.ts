@@ -2,8 +2,9 @@ import type { VideoRelaySpec } from "@infinite-canvas/shared/channels";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import type { VideoModelRequest } from "@infinite-canvas/shared/model-execution";
 import { getDataUrlByteSize } from "../../lib/image-utils";
+import { matchingVideoCombinations, videoCombinationHasSeconds, videoCombinationMatchesReferences } from "../../lib/video-relay";
 
-export function validateUseGoodAIReferences(spec: VideoRelaySpec, images: string[], videoCount: number, audioCount: number, options: VideoModelRequest["options"]) {
+export function validateUseGoodAIReferences(spec: VideoRelaySpec | undefined, images: string[], videoCount: number, audioCount: number, options: VideoModelRequest["options"]) {
     const inline = images.filter((image) => image.startsWith("data:"));
     for (const image of inline) {
         const prefix = /^data:image\/(?:png|jpeg|webp);base64,/.exec(image)?.[0];
@@ -18,27 +19,14 @@ export function validateUseGoodAIReferences(spec: VideoRelaySpec, images: string
     }
     const sizes = inline.map(getDataUrlByteSize);
     const total = sizes.reduce((sum, value) => sum + value, 0);
-    const frames = options.mode === "frames" && images.length > 0 && !videoCount && !audioCount;
-    const seconds = Number(options.seconds);
-    const possible = spec.combinations.filter((combo) => {
-        const refs = combo.references;
-        const duration = combo.seconds;
-        return combo.resolution.toLowerCase() === options.resolution.toLowerCase() &&
-            (duration.values?.length ? duration.values.includes(seconds) :
-                duration.min !== undefined && duration.max !== undefined && seconds >= duration.min && seconds <= duration.max) &&
-            videoCount >= refs.min_videos && videoCount <= (refs.max_videos ?? 0) &&
-            audioCount <= (refs.max_audios ?? 0) &&
-            (!audioCount || images.length > 0 || videoCount > 0 || refs.allow_audio_only === true) &&
-            (!refs.require_image_or_video || images.length > 0 || videoCount > 0) &&
-            images.length + videoCount + audioCount <= (refs.max_total ?? 0) &&
-            (frames ? refs.allow_first_frame === true && images.length <= 2 && (images.length < 2 || refs.allow_last_frame === true) :
-                images.length <= (refs.max_images ?? 0));
-    });
-    if (!possible.length) throw new ModelExecutionError("SCRIPT_REFERENCE_IMAGE_LIMIT", "该模型不支持当前时长、分辨率或参考素材组合，请检查参考模式和数量。");
-    if (!inline.length) return;
-    if (possible.some(({ references }) => references.allow_image_base64 === true &&
-        sizes.every((size) => size > 0 && size <= (references.image_base64_max_bytes ?? 0)) &&
-        total <= (references.base64_total_max_bytes ?? 0))) return;
+    if (!spec) return;
+    const counts = { images: images.length, videos: videoCount, audios: audioCount };
+    const possible = matchingVideoCombinations(spec, options.resolution, Number(options.seconds), counts, options.mode);
+    // 未列出的组合由主站裁决；只有已匹配组合明确声明的传输上限用于避免无效大请求。
+    if (!possible.length || !inline.length || possible.some((combo) => videoCombinationHasSeconds(combo, Number(options.seconds)) !== true || videoCombinationMatchesReferences(combo, counts, options.mode) !== true)) return;
+    if (possible.some(({ references }) => references.allow_image_base64 !== false &&
+        sizes.every((size) => size > 0 && (references.image_base64_max_bytes === undefined || size <= references.image_base64_max_bytes)) &&
+        (references.base64_total_max_bytes === undefined || total <= references.base64_total_max_bytes))) return;
     const limits = possible.find(({ references }) => references.allow_image_base64)?.references;
     const message = limits?.image_base64_max_bytes && limits.base64_total_max_bytes
         ? `当前视频规格参考图大小超限（单张 ${limits.image_base64_max_bytes} 字节、合计 ${limits.base64_total_max_bytes} 字节），请减少或压缩参考图片。`

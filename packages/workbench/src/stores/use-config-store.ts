@@ -1,3 +1,4 @@
+import type { ImageSizeIntent } from "@infinite-canvas/shared/model-http";
 import { StorageError } from "@infinite-canvas/shared/storage-data";
 import { useMemo } from "react";
 import { create, type StoreApi } from "zustand";
@@ -10,7 +11,7 @@ import { channels } from "@workbench/services/channels/runtime";
 import { network } from "@workbench/services/network/runtime";
 import { isUseGoodAIManagedId, isUseGoodAIModelUrl, USEGOODAI_API_URL, USEGOODAI_DEFAULT_IMAGE_MODEL } from "@workbench/constant/usegoodai";
 import type { UseGoodAIAccount } from "@workbench/services/channels/usegoodai-storage";
-import { defaultCallScriptId } from "@workbench/lib/model-utils";
+import { defaultCallScriptId, normalizeUseGoodAIModel } from "@workbench/lib/model-utils";
 import { defaultGenerationOptions, normalizeGenerationOptions, type GenerationOptions } from "@workbench/lib/generation-options";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { listCallScripts } from "./use-call-script-store";
@@ -44,6 +45,8 @@ export type AiConfig = {
     models: string[];
     quality: string;
     size: string;
+    /** 明确选择的比例与清晰度；null 表示手动像素尺寸，不从长边猜档。 */
+    imageSizeIntent?: ImageSizeIntent | null;
     background: string;
     count: string;
     canvasImageCount: string;
@@ -414,7 +417,9 @@ export function showUseGoodAIChannels(account?: UseGoodAIAccount, { allowAutomat
         const activeTextPreferenceRevision = account?.textPreferenceRevision;
         const textModel = state.textModelPreferenceRevision === activeTextPreferenceRevision ? state.textModelPreference : "";
         const config = { ...state.config, textModel };
-        const managed = account?.channels ?? [];
+        const managed = (account?.channels ?? []).map((channel) => ({
+            ...channel, groups: channel.groups.map((group) => ({ ...group, models: group.models.map(normalizeUseGoodAIModel) })),
+        }));
         for (const key of ["imageModel", "videoModel", "textModel", "audioModel"] as const) {
             const value = decodeGroupModel(config[key]);
             if (value && isUseGoodAIManagedId(value.groupId) &&

@@ -12,8 +12,8 @@ import { storage } from "@workbench/services/storage/runtime";
 import { hasUnverifiedVideoTask, submittingRecords, updateGenerationRecord } from "@workbench/services/generation-records";
 import { registerMediaAsset } from "@workbench/stores/use-asset-store";
 import { boolConfig, channelWrites, getModelConfigIssue, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
-import { clampVideoSeconds } from "@workbench/lib/media-size";
-import { normalizeVideoResolutionValue, normalizeVideoSizeValue } from "@workbench/components/video-settings-panel";
+import { readGenerationCount } from "@workbench/lib/generation-options";
+import { normalizeVideoSeconds } from "@workbench/lib/media-size";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import type { ReferenceImage } from "@workbench/types/image";
 import { buildAudioLog, buildImageLog, buildVideoLog, serializeLog, type AudioLog, type CreateLog, type ImageLog, type VideoLog } from "@workbench/services/create/logs";
@@ -44,22 +44,13 @@ function applyImageOutcome(log: ImageLog, slotId: string, outcome: ImageOutcome,
 function buildVideoConfig(config: AiConfig, model: string): AiConfig {
     return {
         ...config, model, videoModel: model,
-        size: normalizeVideoSizeValue(config.size),
+        size: config.size || "auto",
         videoSeconds: normalizeVideoSeconds(config.videoSeconds),
-        vquality: normalizeResolution(config.vquality),
+        vquality: config.vquality,
         videoGenerateAudio: String(boolConfig(config.videoGenerateAudio, true)),
         videoWatermark: String(boolConfig(config.videoWatermark, false)),
         videoMode: config.videoMode === "reference" ? "reference" : "frames",
     };
-}
-
-function normalizeVideoSeconds(value: string) {
-    if (String(value) === "-1") return "-1";
-    return clampVideoSeconds(value);
-}
-
-function normalizeResolution(value: string) {
-    return normalizeVideoResolutionValue(value);
 }
 
 export function useCreateGeneration(records: RecordsApi, pageSignal: { current: AbortController }, config: AiConfig) {
@@ -170,7 +161,9 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
             openConfigDialog(true, "builtin:channels", model);
             return;
         }
-        const count = Math.max(1, Math.min(10, Number(activeConfig.count) || 1));
+        let count: number;
+        try { count = readGenerationCount(activeConfig.count || "1", 10); }
+        catch (error) { toast.error((error as Error).message, workbenchMessageOptions.error); return; }
         const log = buildImageLog(options.prompt, model, activeConfig, options.references, options.sessionId, count);
         options.onLog?.(log);
         if (models.tasks) log.tasks = log.slots.map((slot) => ({ taskId: slot.id }));

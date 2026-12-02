@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { uploadUseGoodAIReferences } from "../src/services/api/usegoodai-media";
 import { validateUseGoodAIReferences } from "../src/services/api/usegoodai-reference-validation";
+import { matchingVideoCombinations, videoCatalogPrice } from "../src/lib/video-relay";
+import { videoRelaySpecSchema } from "@infinite-canvas/shared/channels";
 import type { VideoRelaySpec } from "@infinite-canvas/shared/channels";
 import type { VideoModelRequest } from "@infinite-canvas/shared/model-execution";
 
@@ -76,7 +78,8 @@ test("参考图按所选规格校验真实解码字节，不能混用另一档�
     assert.throws(() => validateUseGoodAIReferences(spec, [inline(5)], 0, 0, options), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
     assert.throws(() => validateUseGoodAIReferences(spec, [inline(4), inline(3)], 0, 0, options), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
     assert.doesNotThrow(() => validateUseGoodAIReferences(spec, [inline(5)], 0, 0, { ...options, resolution: "480p" }));
-    assert.throws(() => validateUseGoodAIReferences(spec, [inline(1), inline(1)], 1, 1, options), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
+    assert.equal(matchingVideoCombinations(spec, "720p", 6, { images: 2, videos: 1, audios: 1 }).length, 0);
+    assert.doesNotThrow(() => validateUseGoodAIReferences(spec, [inline(1), inline(1)], 1, 1, options));
 });
 
 
@@ -124,13 +127,15 @@ test("仅续领明确未见且授权已过期的原素材", async (t) => {
 });
 
 test("普通参考图可用不等于开放首尾帧", () => {
-    assert.throws(() => validateUseGoodAIReferences(spec, [inline(1)], 0, 0, { ...options, mode: "frames" }), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
-    assert.throws(() => validateUseGoodAIReferences(spec, ["https://cdn.example/image.png"], 0, 0, { ...options, mode: "frames" }), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
+    const explicit = { ...spec, combinations: spec.combinations.map((combo) => ({ ...combo, references: { ...combo.references, allow_first_frame: false } })) };
+    assert.equal(matchingVideoCombinations(explicit, "720p", 6, { images: 1, videos: 0, audios: 0 }, "frames").length, 0);
+    assert.doesNotThrow(() => validateUseGoodAIReferences(explicit, [inline(1)], 0, 0, { ...options, mode: "frames" }));
 });
 
-test("无图也按规格拒绝不支持的音视频组合，图片格式无效不得上传", () => {
-    assert.throws(() => validateUseGoodAIReferences(spec, [], 0, 1, options), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
-    assert.throws(() => validateUseGoodAIReferences(spec, [], 2, 0, options), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
+test("无图也按同一规格匹配参考音视频组合，图片格式错误不得上传", () => {
+    assert.doesNotThrow(() => validateUseGoodAIReferences(spec, [], 0, 1, options));
+    assert.doesNotThrow(() => validateUseGoodAIReferences(spec, [], 2, 0, options));
+    assert.equal(matchingVideoCombinations(spec, "720p", 6, { images: 0, videos: 2, audios: 0 }).length, 0);
     assert.doesNotThrow(() => validateUseGoodAIReferences(spec, [], 1, 1, options));
     assert.throws(() => validateUseGoodAIReferences(spec, ["data:image/gif;base64,AA=="], 0, 0, options), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
     assert.throws(() => validateUseGoodAIReferences(spec, ["data:image/png;base64,???="], 0, 0, options), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
@@ -143,4 +148,25 @@ test("Base64 严格尾位和结尾与主站协议一致", () => {
     for (const value of ["AA==", "AAA=", "AAAA"]) {
         assert.doesNotThrow(() => validateUseGoodAIReferences(spec, ["data:image/png;base64," + value], 0, 0, options));
     }
+});
+
+test("目录保留组合报价与扩展字段，按完整组合计价且不混用参考限制", () => {
+    const catalog = videoRelaySpecSchema.parse({
+        protocol: "openai_video_relay", operations: ["create"], combinations: [
+            { resolution: "720p", seconds: { min: 1, max: 15 }, references: { min_videos: 0, max_videos: 0, max_audios: 0, max_images: 2, max_total: 2, require_image_or_video: false }, price: { unit: "per_output_second", amount: 0.1234 }, reference_video_status: "unsupported" },
+            { resolution: "720p", seconds: { values: [3, 60] }, references: { min_videos: 1, max_videos: 1, max_audios: 0, max_images: 0, max_total: 1, require_image_or_video: false }, price: { unit: "per_item", amount: 9.8 } },
+        ],
+    });
+    assert.deepEqual(catalog.operations, ["create"]);
+    assert.equal(catalog.combinations[0].reference_video_status, "unsupported");
+    const matching = (seconds: number, videos: number, images = 0) => matchingVideoCombinations(catalog, "720p", seconds, { videos, images, audios: 0 });
+    assert.equal(videoCatalogPrice(matching(3, 0), 3, { images: 0, videos: 0, audios: 0 })?.total, 0.1234 * 3);
+    assert.equal(videoCatalogPrice(matching(60, 1), 60, { images: 0, videos: 1, audios: 0 })?.total, 9.8);
+    assert.equal(videoCatalogPrice(matching(60, 0), 60, { images: 0, videos: 0, audios: 0 }), undefined);
+    assert.equal(videoCatalogPrice(matching(3, 1, 2), 3, { images: 2, videos: 1, audios: 0 }), undefined);
+    assert.equal(videoCatalogPrice(matchingVideoCombinations(catalog, "720p", 3), 3), undefined);
+    const ambiguous = { ...catalog, combinations: [...catalog.combinations, { ...catalog.combinations[0], references: { ...catalog.combinations[0].references, min_videos: undefined }, price: { unit: "per_item", amount: 3 } }] };
+    const noRefs = { images: 0, videos: 0, audios: 0 };
+    assert.equal(videoCatalogPrice(matchingVideoCombinations(ambiguous, "720p", 3, noRefs), 3, noRefs), undefined);
+    assert.equal(videoCatalogPrice(matchingVideoCombinations(catalog, "720p", 3, { images: 1, videos: 0, audios: 0 }, "frames"), 3, { images: 1, videos: 0, audios: 0 }, "frames"), undefined);
 });

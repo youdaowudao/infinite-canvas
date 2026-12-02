@@ -2,7 +2,7 @@ import type { AiConfig } from "@workbench/stores/use-config-store";
 
 /** 创作页运行时可临时调整的生成参数；偏好设置中的值作为每次打开页面时的默认值。 */
 export const runtimeOptionKeys = [
-    "quality", "size", "count", "background",
+    "quality", "size", "imageSizeIntent", "count", "background",
     "vquality", "videoSeconds", "videoGenerateAudio", "videoWatermark", "videoMode",
     "audioVoice", "audioFormat", "audioSpeed",
 ] as const;

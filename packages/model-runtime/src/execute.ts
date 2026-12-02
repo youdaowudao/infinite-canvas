@@ -30,6 +30,12 @@ export type ModelResults = {
 
 /** 读取服务提供的错误说明；纯文本响应直接作为说明，HTML 错误页不展示。 */
 export function getModelErrorMessage(data: unknown): string | undefined {
+    // Speech/媒体下载使用 arraybuffer，错误仍可能是上游 JSON 或纯文本。
+    if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
+        const text = new TextDecoder().decode(data).trim();
+        try { return getModelErrorMessage(JSON.parse(text)); }
+        catch { return getModelErrorMessage(text); }
+    }
     if (typeof data === "string") return data && !data.startsWith("<") ? data : undefined;
     if (!data || typeof data !== "object") return undefined;
     const payload = data as { error?: { message?: unknown } | string; message?: unknown };
@@ -47,6 +53,10 @@ export function toModelError(error: unknown, proxied?: ScriptHost["proxied"]) {
     if (axios.isAxiosError(error) && !error.response && error.code === "ERR_NETWORK" && error.config?.url && proxied?.(error.config.url)) return new ModelExecutionError("MODEL_PROXY");
     const response = axios.isAxiosError(error) ? error.response : error instanceof Error ? error.cause as { status?: number; data?: unknown } | undefined : undefined;
     const status = response?.status;
+    const contentType = axios.isAxiosError(error) ? String(error.response?.headers?.["content-type"] ?? "") : "";
+    const data = response?.data;
+    const detail = (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) && contentType && !/json|^text\//i.test(contentType)
+        ? undefined : getModelErrorMessage(data);
     const networkCode = axios.isAxiosError(error) ? error.code : undefined;
     console.warn("Model call failed", { status, code: networkCode, name: error instanceof Error ? error.name : "Error" });
     const message = error instanceof Error ? error.message : "";
@@ -62,7 +72,7 @@ export function toModelError(error: unknown, proxied?: ScriptHost["proxied"]) {
     else if (axios.isAxiosError(error) && !error.response) code = "MODEL_NETWORK";
     const retryAfter = axios.isAxiosError(error) && status === 429 ? String(error.response?.headers?.["retry-after"] ?? "") : "";
     const delay = /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
-    return new ModelExecutionError(code, getModelErrorMessage(response?.data) ?? (axios.isAxiosError(error) ? error.message : undefined),
+    return new ModelExecutionError(code, detail ?? (axios.isAxiosError(error) ? error.message : undefined),
         Number.isFinite(delay) && delay > 0 && delay <= 2_147_483_647 ? delay : undefined);
 }
 

@@ -42,8 +42,8 @@ type NodeGenerationGroupInput = {
 
 export type NodeGenerationInput = NodeGenerationResourceInput | NodeGenerationGroupInput;
 
-export function buildNodeGenerationContext(nodeId: string, nodes: readonly ReadonlyCanvasNode[], connections: readonly ReadonlyCanvasConnection[], prompt: string, binding?: ScopeBinding): NodeGenerationContext {
-    const inputs = buildNodeGenerationInputs(nodeId, nodes, connections, "execute", binding);
+export function buildNodeGenerationContext(nodeId: string, nodes: readonly ReadonlyCanvasNode[], connections: readonly ReadonlyCanvasConnection[], prompt: string, binding?: ScopeBinding, readMode: "render" | "execute" = "execute"): NodeGenerationContext {
+    const inputs = buildNodeGenerationInputs(nodeId, nodes, connections, readMode, binding);
     const tokens = parseComposerTokens(prompt);
     if (tokens.some((token) => token.type === "reference")) {
         return buildComposerGenerationContext(inputs, tokens);

@@ -6,7 +6,7 @@ import { normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoic
 export type CreateKind = "image" | "video" | "audio";
 export type CreateMode = CreateKind | "agent";
 
-export type ImageLogConfig = Pick<AiConfig, "model" | "imageModel" | "quality" | "size" | "count">;
+export type ImageLogConfig = Pick<AiConfig, "model" | "imageModel" | "quality" | "size" | "imageSizeIntent" | "count">;
 export type VideoLogConfig = Pick<AiConfig, "model" | "videoModel" | "size" | "vquality" | "videoSeconds" | "videoGenerateAudio" | "videoWatermark" | "videoMode">;
 export type AudioLogConfig = Pick<AiConfig, "model" | "audioModel" | "audioVoice" | "audioFormat" | "audioSpeed">;
 
@@ -124,7 +124,7 @@ export function buildImageLog(prompt: string, model: string, config: AiConfig, r
         createdAt: Date.now(), title: prompt.slice(0, 18) || "未命名", prompt,
         time: new Date().toLocaleString("zh-CN", { hour12: false }),
         model,
-        config: { model: config.model, imageModel: config.imageModel, quality: config.quality, size: config.size, count: config.count },
+        config: { model: config.model, imageModel: config.imageModel, quality: config.quality, size: config.size, imageSizeIntent: config.imageSizeIntent, count: config.count },
         references,
         durationMs: 0, successCount: 0, failCount: 0, imageCount: count,
         size: config.size, quality: config.quality, status: "pending",

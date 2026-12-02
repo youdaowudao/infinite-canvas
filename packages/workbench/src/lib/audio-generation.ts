@@ -24,17 +24,17 @@ export const audioFormatOptions = [
 ];
 
 export function normalizeAudioVoiceValue(value: string) {
-    return audioVoiceOptions.some((item) => item.value === value) ? value : "alloy";
+    return value?.trim() || "alloy";
 }
 
 export function normalizeAudioFormatValue(value: string) {
-    return audioFormatOptions.some((item) => item.value === value) ? value : "mp3";
+    return value?.trim() || "mp3";
 }
 
 export function normalizeAudioSpeedValue(value: string) {
-    const speed = Number(value);
-    if (!Number.isFinite(speed)) return "1";
-    return String(Math.max(0.25, Math.min(4, Number(speed.toFixed(2)))));
+    const raw = value?.trim() || "1";
+    const speed = Number(raw);
+    return Number.isFinite(speed) && speed > 0 ? String(speed) : raw;
 }
 
 export function audioVoiceLabel(value: string) {

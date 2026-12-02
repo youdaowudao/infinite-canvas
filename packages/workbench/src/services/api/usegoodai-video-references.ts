@@ -8,6 +8,10 @@ import { findModelGroup, useConfigStore } from "../../stores/use-config-store";
 
 const recoveredSpecs = new WeakMap<ChannelModel, VideoRelaySpec | null>();
 
+export function cachedUseGoodAIVideoSpec(model: ChannelModel | undefined) {
+    return model?.videoSpec ?? (model ? recoveredSpecs.get(model) ?? undefined : undefined);
+}
+
 /** 连接时优先复用同一次模型目录，旧连接没有规格时才单独拉取一次。 */
 export async function readUseGoodAIVideoSpec(call: ModelCall, signal?: AbortSignal) {
     const target = findModelGroup(useConfigStore.getState().config.channels, call.groupId);

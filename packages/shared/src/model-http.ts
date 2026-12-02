@@ -8,6 +8,7 @@ export const modelErrorMessages = {
     MODEL_LIST_CONNECTION: "无法连接模型服务，请检查渠道地址和网络后重试。",
     MODEL_PROXY: "本次请求使用了本地代理，但无法连接。请启动本地代理，或在设置的「本地代理」中关闭代理模式后重试。",
     MODEL_LIST_FAILED: "暂时无法获取模型列表，请检查渠道地址和列表格式后重试。",
+    MODEL_PARAMETER_INVALID: "生成参数有误，请调整后再生成。",
     MODEL_CONFIG_MISSING: "所选模型的配置已不可用，请检查渠道、密钥和调用方式后重试。",
     MODEL_REFERENCE_MISSING: "无法读取参考素材，请重新选择素材后重试。",
     MODEL_FAILED: "本次生成未完成，请检查模型配置或稍后重试。",
@@ -72,8 +73,10 @@ export function modelAssetUrl(asset: ModelAsset) {
 
 export const modelCallSchema = z.object({
     groupId: z.string(), model: z.string(), scriptId: z.string(), script: z.string(), systemPrompt: z.string(),
-    reasoningEffort: z.enum(["auto", "low", "medium", "high", "xhigh"]),
+    reasoningEffort: z.string().min(1),
 }).strict();
+export const imageSizeIntentSchema = z.object({ scale: z.string().min(1), ratio: z.string().min(1) });
+export type ImageSizeIntent = z.infer<typeof imageSizeIntentSchema>;
 const sourceSchema = z.union([modelResourceSchema, z.object({ url: z.string().url() })]);
 export const localModelRequestSchema = z.object({
     action: z.enum(["image", "audio", "text", "video", "video-query"]),

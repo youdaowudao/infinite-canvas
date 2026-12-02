@@ -9,7 +9,7 @@ import { Switch } from "@infinite-canvas/plugin-sdk/ui/switch";
 import { toast } from "sonner";
 import { Settings2 } from "lucide-react";
 
-import { reasoningEffortLabel } from "@workbench/components/text-settings-panel";
+import { reasoningEffortLabel, reasoningEffortOptions } from "@workbench/components/text-settings-panel";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { sendAgentMessage } from "@workbench/services/api/agent-chat";
@@ -42,7 +42,8 @@ export function AgentChatSettings() {
             }),
         })).catch(() => toast.error("模型设置尚未保存，请检查连接后重试。", { ...workbenchMessageOptions.error, id: "agent-model-save" }));
     };
-    const efforts: ReasoningEffort[] = target?.model?.scriptId === "gemini-text" ? ["auto", "low", "medium", "high"] : ["auto", "low", "medium", "high", "xhigh"];
+    const effort = settings?.reasoningEffort ?? config.reasoningEffort;
+    const efforts = [...new Set([...reasoningEffortOptions, effort])];
     const finishNumberEdit = () => {
         const input = document.activeElement;
         if (input instanceof HTMLInputElement && input.id === "agent-context-window") input.blur();
@@ -69,13 +70,16 @@ export function AgentChatSettings() {
                 </div>
                 <div className="flex items-center justify-between gap-3">
                     <label htmlFor="agent-reasoning-effort" className="text-sm">思考强度</label>
-                    <Select disabled={busy} value={settings?.reasoningEffort ?? config.reasoningEffort} onValueChange={(value) => update({ reasoningEffort: value as ReasoningEffort })}>
+                    <Select disabled={busy} value={effort} onValueChange={(value) => update({ reasoningEffort: value as ReasoningEffort })}>
                         <SelectTrigger id="agent-reasoning-effort" className="agent-settings-field w-32"><SelectValue /></SelectTrigger>
                         <SelectContent position="popper" align="start" data-canvas-shortcuts-ignore className="agent-settings-options workbench-dialog">
                             {efforts.map((value) => <SelectItem key={value} value={value}>{reasoningEffortLabel(value)}</SelectItem>)}
                         </SelectContent>
                     </Select>
                 </div>
+                <Input aria-label="自定义思考强度" key={effort} defaultValue={effort} disabled={busy} className="agent-settings-field"
+                    onBlur={(event) => { const value = event.currentTarget.value.trim(); if (value && value !== effort) update({ reasoningEffort: value }); else event.currentTarget.value = effort; }}
+                    onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} />
                 <div className="flex items-center justify-between gap-3">
                     <label className="flex items-center gap-2 text-sm">
                         自动压缩

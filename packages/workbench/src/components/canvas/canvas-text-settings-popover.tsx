@@ -32,6 +32,7 @@ export function CanvasTextSettingsPopover({ config, onConfigChange, count, onCou
         const closeOnOutsidePointer = (event: PointerEvent) => {
             const target = event.target;
             if (!(target instanceof Node) || buttonRef.current?.contains(target) || panelRef.current?.contains(target)) return;
+            if (document.activeElement instanceof HTMLInputElement && panelRef.current?.contains(document.activeElement)) document.activeElement.blur();
             setOpen(false);
         };
         syncPosition();
@@ -98,18 +99,18 @@ function TextSettingsPortal({ buttonRect, panelRef, placement, theme, config, co
             {onCountChange ? (
                 <div className="mt-4 space-y-2.5">
                     <div className="text-sm font-medium" style={{ color: theme.node.muted }}>生成次数</div>
+                    <p className="text-xs" style={{ color: theme.node.muted }}>单批最多 15 次，每次均可能产生费用。</p>
+                    {count !== undefined && (!Number.isSafeInteger(count) || count < 1 || count > 15) ? <p role="status" className="text-xs" style={{ color: theme.node.muted }}>请填写 1–15 的整数；当前数量不会发起生成。</p> : null}
                     <Input aria-label="生成次数" type="number" className="w-full" min={1} max={15} step={1} value={draftCount ?? count ?? ""}
                         onChange={event => {
                             const input = event.currentTarget;
                             setDraftCount(input.value);
-                            if (!input.value) onCountChange(1);
-                            else if (input.validity.valid) onCountChange(input.valueAsNumber);
+                            onCountChange(Number.isFinite(input.valueAsNumber) ? input.valueAsNumber : 0);
                         }}
                         onBlur={event => {
-                            const next = Math.max(1, Math.min(15, Math.round(event.currentTarget.valueAsNumber || 1)));
-                            if (next !== count) onCountChange(next);
                             setDraftCount(null);
-                        }} />
+                        }}
+                        onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} />
                 </div>
             ) : null}
         </div>,

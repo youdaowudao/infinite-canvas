@@ -11,7 +11,7 @@ import { VideoSettingsPanel, videoResolutionLabel, videoSecondsLabel, videoSizeL
 import { audioFormatLabel, audioSpeedLabel, audioVoiceLabel } from "@workbench/lib/audio-generation";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { selectableModelsByCapability, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
-import { clampVideoSeconds, computeMediaSize, computeVideoSize } from "@workbench/lib/media-size";
+import { normalizeVideoSeconds, computeMediaSize } from "@workbench/lib/media-size";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
 import type { CreateAgentItem } from "@workbench/services/create/agent-logs";
 import type { CreateLog } from "@workbench/services/create/logs";
@@ -51,13 +51,16 @@ function draftValues(kind: GenerationKind | null, input: unknown, config: AiConf
     }
     if (kind === "image") {
         if (typeof raw.quality === "string" && raw.quality) values.quality = raw.quality;
-        if (typeof raw.ratio === "string" && raw.ratio) values.size = computeMediaSize(typeof raw.scale === "string" ? raw.scale : "auto", raw.ratio);
-        if (typeof raw.count === "number" && Number.isFinite(raw.count)) values.count = String(Math.max(1, Math.min(10, Math.floor(raw.count))));
+        if (typeof raw.ratio === "string" && raw.ratio) {
+            values.imageSizeIntent = { scale: typeof raw.scale === "string" ? raw.scale : "auto", ratio: raw.ratio };
+            values.size = computeMediaSize(values.imageSizeIntent.scale, values.imageSizeIntent.ratio);
+        }
+        if (typeof raw.count === "number" && Number.isFinite(raw.count)) values.count = String(raw.count);
     } else if (kind === "video") {
         const resolution = typeof raw.resolution === "string" ? raw.resolution : undefined;
         if (resolution) values.vquality = resolution;
-        if (typeof raw.ratio === "string" && raw.ratio) values.videoSize = computeVideoSize(resolution ?? "720", raw.ratio);
-        if (typeof raw.seconds === "number" && Number.isFinite(raw.seconds)) values.videoSeconds = clampVideoSeconds(String(raw.seconds));
+        if (typeof raw.ratio === "string" && raw.ratio) values.videoSize = raw.ratio;
+        if (typeof raw.seconds === "number" && Number.isFinite(raw.seconds)) values.videoSeconds = normalizeVideoSeconds(String(raw.seconds));
         if (typeof raw.generateAudio === "boolean") values.videoGenerateAudio = String(raw.generateAudio);
         if (typeof raw.watermark === "boolean") values.videoWatermark = String(raw.watermark);
         if (raw.mode === "frames" || raw.mode === "reference") values.videoMode = raw.mode;
@@ -76,7 +79,7 @@ function readPrompt(input: unknown) {
 }
 
 function summary(kind: GenerationKind, config: AiConfig) {
-    if (kind === "image") return `${imageQualityLabel(config.quality || "auto")} · ${imageSizeLabel(config.size || "auto")} · ${Math.max(1, Number(config.count) || 1)} 张`;
+    if (kind === "image") return `${imageQualityLabel(config.quality || "auto")} · ${imageSizeLabel(config.size || "auto", config.imageSizeIntent)} · ${config.count || "1"} 张`;
     if (kind === "video") return `${videoResolutionLabel(config.vquality)} · ${videoSizeLabel(config.videoSize)} · ${videoSecondsLabel(config.videoSeconds)}`;
     return `${audioVoiceLabel(config.audioVoice)} · ${audioFormatLabel(config.audioFormat)} · ${audioSpeedLabel(config.audioSpeed)}`;
 }
@@ -105,6 +108,8 @@ export function CreateAgentGenerationCard({ item, config, log, actions, onConfir
     const StatusIcon = status.icon;
     const Icon = meta.icon;
     const disabled = busy || item.status === "running" || item.status === "generating";
+    const quantity = Number(panelConfig.count || "1");
+    const invalidQuantity = kind === "image" && (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 10);
     const update = (key: keyof AiConfig, value: string) => setValues((current) => ({ ...current, [key]: value }));
 
     return (
@@ -143,14 +148,14 @@ export function CreateAgentGenerationCard({ item, config, log, actions, onConfir
                         </PopoverTrigger>
                         <PopoverContent align="start" side="top" collisionPadding={12} onOpenAutoFocus={(event) => event.preventDefault()}
                             className="thin-scrollbar max-h-[min(560px,var(--radix-popover-content-available-height,70dvh))] w-[min(520px,calc(100vw-24px))] overflow-y-auto overscroll-contain p-4">
-                            {kind === "image" ? <ImageSettingsPanel config={panelConfig} onConfigChange={update} theme={theme} showTitle={false} className="w-full space-y-4" />
-                                : kind === "video" ? <VideoSettingsPanel config={panelConfig} onConfigChange={update} theme={theme} showTitle={false} className="w-full space-y-4" />
+                            {kind === "image" ? <ImageSettingsPanel maxCount={10} config={{ ...panelConfig, model: panelConfig.imageModel || panelConfig.model }} onConfigChange={(patch) => setValues((current) => ({ ...current, ...patch }))} theme={theme} showTitle={false} className="w-full space-y-4" />
+                                : kind === "video" ? <VideoSettingsPanel config={{ ...panelConfig, model: panelConfig.videoModel || panelConfig.model }} references={{ images: item.references?.length ?? 0, videos: 0, audios: 0 }} onConfigChange={update} theme={theme} showTitle={false} className="w-full space-y-4" />
                                     : <AudioSettingsPanel config={panelConfig} onConfigChange={update} theme={theme} showTitle={false} className="w-full space-y-4" />}
                         </PopoverContent>
                     </Popover>
                     <div className="ml-auto flex items-center gap-2">
                         <Button type="button" size="sm" variant="ghost" disabled={disabled} onClick={() => { if (!busy) onReject(); }}>拒绝</Button>
-                        <Button type="button" size="sm" disabled={disabled || !prompt} aria-busy={disabled} onClick={async () => {
+                        <Button type="button" size="sm" disabled={disabled || !prompt || invalidQuantity} title={invalidQuantity ? "请调整生成张数（1–10）" : undefined} aria-busy={disabled} onClick={async () => {
                             if (busy) return;
                             setBusy(true);
                             try { await onConfirm(values); } finally { setBusy(false); }

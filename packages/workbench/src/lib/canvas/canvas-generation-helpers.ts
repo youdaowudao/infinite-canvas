@@ -1,3 +1,4 @@
+import { readGenerationCount } from "../generation-options";
 import { defaultConfig, defaultVideoReferenceMode, resolveModelForCapability, type AiConfig } from "@workbench/stores/use-config-store";
 import { PluginError } from "@infinite-canvas/shared/plugins";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
@@ -22,7 +23,10 @@ export function audioExtension(mimeType?: string) {
     if (mimeType?.includes("aac")) return "aac";
     if (mimeType?.includes("flac")) return "flac";
     if (mimeType?.includes("pcm")) return "pcm";
-    return "mp3";
+    if (mimeType?.includes("mp4")) return "m4a";
+    if (mimeType?.includes("ogg")) return "ogg";
+    if (mimeType?.includes("webm")) return "webm";
+    return !mimeType || mimeType.includes("mpeg") || mimeType.includes("mp3") ? "mp3" : "bin";
 }
 
 export function generationReferences(context: { referenceImages: ReferenceImage[]; referenceVideos: ReferenceVideo[]; referenceAudios: ReferenceAudio[] }) {
@@ -46,7 +50,7 @@ export function resolveMetadataReferences(references: readonly CanvasMediaRefere
 }
 
 export function getGenerationCount(count: string) {
-    return Math.max(1, Math.min(15, Math.floor(Math.abs(Number(count)) || 1)));
+    return readGenerationCount(count || "1", 15);
 }
 
 export function buildGenerationConfig(config: AiConfig, node: ReadonlyCanvasNode | undefined, mode: CanvasNodeGenerationMode): AiConfig {
@@ -54,6 +58,7 @@ export function buildGenerationConfig(config: AiConfig, node: ReadonlyCanvasNode
         ...config,
         model: resolveModelForCapability(config, node?.metadata?.model, mode),
         reasoningEffort: node?.metadata?.reasoningEffort || config.reasoningEffort || defaultConfig.reasoningEffort,
+        imageSizeIntent: node?.metadata?.size ? node.metadata.imageSizeIntent : config.imageSizeIntent,
         quality: node?.metadata?.quality || config.quality || defaultConfig.quality,
         size: node?.metadata?.size || (mode === "video" ? config.videoSize : config.size) || defaultConfig.size,
         background: node?.metadata?.background ?? config.background ?? defaultConfig.background,
@@ -66,7 +71,7 @@ export function buildGenerationConfig(config: AiConfig, node: ReadonlyCanvasNode
         audioFormat: node?.metadata?.audioFormat || config.audioFormat || defaultConfig.audioFormat,
         audioSpeed: node?.metadata?.audioSpeed || config.audioSpeed || defaultConfig.audioSpeed,
         audioInstructions: node?.metadata?.audioInstructions || config.audioInstructions || defaultConfig.audioInstructions,
-        count: String(node?.metadata?.count || (mode === "image" ? config.canvasImageCount || config.count : config.count) || defaultConfig.count),
+        count: String(node?.metadata?.count ?? ((mode === "image" ? config.canvasImageCount || config.count : config.count) || defaultConfig.count)),
     };
 }
 

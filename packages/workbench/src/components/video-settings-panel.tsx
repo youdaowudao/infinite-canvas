@@ -4,7 +4,11 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@infin
 
 import { type CanvasTheme } from "@workbench/lib/canvas-theme";
 import { normalizeGenerationOptions, visibleOptions } from "@workbench/lib/generation-options";
-import { clampVideoSeconds, computeVideoSize, inferVideoRatio, parseAspectRatio, parseVideoResolution, readVideoDimensions, VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN, videoRatioOptions } from "@workbench/lib/media-size";
+import { normalizeVideoSeconds, inferVideoRatio, parseAspectRatio, isVideoResolution, parseVideoResolution, readVideoDimensions, VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN, videoRatioOptions } from "@workbench/lib/media-size";
+import { cachedUseGoodAIVideoSpec } from "@workbench/services/api/usegoodai-video-references";
+import { defaultCallScriptId } from "@workbench/lib/model-utils";
+import { OptionValueInput } from "./option-value-input";
+import { videoCatalogPrice, matchingVideoCombinations, videoCombinationsAtResolution, type VideoReferenceCounts } from "@workbench/lib/video-relay";
 import { ArrowLeftRight } from "lucide-react";
 import { findGroupModel, type AiConfig } from "@workbench/stores/use-config-store";
 
@@ -27,29 +31,41 @@ type VideoSettingsPanelProps = {
     onConfigChange: (key: "vquality" | "videoSize" | "videoSeconds" | "videoGenerateAudio" | "videoWatermark" | "videoMode", value: string) => void;
     theme: CanvasTheme;
     showTitle?: boolean;
+    references?: VideoReferenceCounts;
     className?: string;
 };
 
-export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: VideoSettingsPanelProps) {
-    const seconds = Number(clampVideoSeconds(config.videoSeconds || "6"));
+export function VideoSettingsPanel({ config, onConfigChange, theme, references, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: VideoSettingsPanelProps) {
+    const seconds = Number(normalizeVideoSeconds(config.videoSeconds || "6"));
     const videoMode = normalizeVideoModeValue(config.videoMode);
     const selectedModel = findGroupModel(config, config.model)?.model;
-    const spec = (selectedModel?.capability === "video" ? selectedModel : findGroupModel(config, config.videoModel)?.model)?.videoSpec;
-    const framesSupported = !spec || spec.combinations.some((combo) => combo.references.allow_first_frame === true);
+    const model = selectedModel?.capability === "video" ? selectedModel : findGroupModel(config, config.videoModel)?.model;
+    const spec = model && (model.scriptId === "usegoodai-video" || model.scriptId === defaultCallScriptId(model.name, "video")) ? cachedUseGoodAIVideoSpec(model) : undefined;
     const resolution = parseVideoResolution(config.vquality);
     const selectedRatio = inferVideoRatio(config.videoSize || "auto");
     const dimensions = readVideoDimensions(config.videoSize || "auto", resolution, selectedRatio);
     const options = normalizeGenerationOptions(config.generationOptions);
-    const resolutionList = visibleOptions(options.videoResolution.filter((option) => option.enabled), resolution);
+    const catalogResolutions = new Set(spec?.combinations.filter((combo) => isVideoResolution(combo.resolution)).map((combo) => parseVideoResolution(combo.resolution)) ?? []);
+    const resolutionList = [...new Map([
+        ...options.videoResolution.map((option) => ({ ...option, value: parseVideoResolution(option.value) })),
+        ...[...catalogResolutions].map((value) => ({ value, label: `${value}p` })),
+    ].map((option) => [option.value, option])).values()].sort((a, b) => Number(a.value) - Number(b.value));
+    const rows = spec ? videoCombinationsAtResolution(spec, `${resolution}p`) : [];
+    const durationValues = [...new Set(rows.flatMap((combo) => combo.seconds.values ?? []))].sort((a, b) => a - b);
+    const ranges = rows.flatMap(({ seconds: duration }) => !duration.values?.length && duration.min !== undefined && duration.max !== undefined && duration.max >= duration.min
+        ? [{ min: duration.min, max: duration.max }] : []);
+    const suggestedRanges = spec ? ranges.filter((range, index) => ranges.findIndex((other) => other.min === range.min && other.max === range.max) === index) : [videoSecondsRange];
+    const combinations = spec ? matchingVideoCombinations(spec, `${resolution}p`, seconds, references, videoMode) : [];
+    const price = videoCatalogPrice(combinations, seconds, references, videoMode);
     const ratioEntries = options.videoRatio.map((option) => ({ ...option, ...(parseAspectRatio(option.value) ?? { width: 0, height: 0 }) }));
-    const ratioList = visibleOptions(ratioEntries.filter((option) => option.enabled), selectedRatio)
+    const ratioList = visibleOptions(ratioEntries, selectedRatio)
         .map((option) => ({ ...option, ...(parseAspectRatio(option.value) ?? { width: 0, height: 0 }) }));
     const applySize = (nextResolution: string, ratio: string) => {
-        onConfigChange("vquality", nextResolution);
-        onConfigChange("videoSize", computeVideoSize(nextResolution, ratio));
+        if (nextResolution !== resolution) onConfigChange("vquality", nextResolution);
+        onConfigChange("videoSize", ratio);
     };
     const selectResolution = (nextResolution: string) => {
-        if (selectedRatio === "auto") onConfigChange("vquality", nextResolution);
+        if (selectedRatio === "auto" || !config.videoSize || !/^\d+x\d+$/i.test(config.videoSize)) onConfigChange("vquality", nextResolution);
         else applySize(nextResolution, selectedRatio);
     };
 
@@ -65,12 +81,14 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                     ))}
                     <ResolutionInput value={resolution} theme={theme} onChange={selectResolution} />
                 </div>
+                {spec ? <p className="text-xs" style={{ color: theme.node.muted }}>目录档位：{[...catalogResolutions].sort((a, b) => Number(a) - Number(b)).map((value) => `${value}p`).join("、")}；其他预设可自定义尝试。</p> : null}
             </SettingGroup>
             <SettingGroup title="尺寸" color={theme.node.muted}>
+                {spec || model?.scriptId === "usegoodai-video" ? <p className="text-xs" style={{ color: theme.node.muted }}>主站协议按清晰度与比例生成，像素宽高用于计算比例。</p> : null}
                 <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2.5">
-                    <DimensionInput prefix="W" value={dimensions.width} disabled={selectedRatio === "auto"} theme={theme} onChange={(value) => updateDimension("width", value, dimensions, onConfigChange)} />
+                    <DimensionInput prefix="W" value={dimensions.width} disabled={false} theme={theme} onChange={(value) => updateDimension("width", value, dimensions, onConfigChange)} />
                     <ArrowLeftRight className="size-4 opacity-45" aria-hidden="true" />
-                    <DimensionInput prefix="H" value={dimensions.height} disabled={selectedRatio === "auto"} theme={theme} onChange={(value) => updateDimension("height", value, dimensions, onConfigChange)} />
+                    <DimensionInput prefix="H" value={dimensions.height} disabled={false} theme={theme} onChange={(value) => updateDimension("height", value, dimensions, onConfigChange)} />
                 </div>
             </SettingGroup>
             <SettingGroup title="比例" color={theme.node.muted}>
@@ -89,29 +107,47 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         </button>
                     ))}
                 </div>
+                <OptionValueInput label="自定义视频比例" value={selectedRatio} theme={theme} valid={(value) => value === "auto" || Boolean(parseAspectRatio(value))} onCommit={(value) => applySize(resolution, value)} />
             </SettingGroup>
             <SettingGroup title="秒数" color={theme.node.muted}>
-                <div className="flex items-center gap-3" onMouseDown={(event) => event.stopPropagation()}>
-                    <DurationSlider seconds={seconds} theme={theme} onChange={(value) => onConfigChange("videoSeconds", String(value))} />
-                    <SecondsInput value={seconds} theme={theme} onCommit={(value) => onConfigChange("videoSeconds", String(value))} />
-                    <span className="shrink-0 text-sm" style={{ color: theme.node.muted }}>s</span>
-                </div>
-            </SettingGroup>
+                {durationValues.length ? <div className="grid grid-cols-3 gap-2.5">
+                    {durationValues.map((value) => <OptionPill key={value} selected={seconds === value} theme={theme} onClick={() => onConfigChange("videoSeconds", String(value))}>{value}s</OptionPill>)}
+                </div> : null}
+                {suggestedRanges.map(({ min, max }) => min === max
+                    ? <OptionPill key={min} selected={seconds === min} theme={theme} onClick={() => onConfigChange("videoSeconds", String(min))}>{min}s</OptionPill>
+                    : <div key={`${min}-${max}`} className="flex items-center gap-3" onMouseDown={(event) => event.stopPropagation()}>
+                        <span className="text-xs tabular-nums" style={{ color: theme.node.muted }}>{min}–{max}s</span>
+                        <DurationSlider seconds={Number.isFinite(seconds) ? Math.max(min, Math.min(max, Math.round(seconds))) : min} min={min} max={max} theme={theme} onChange={(value) => onConfigChange("videoSeconds", String(value))} />
+                    </div>)}
+                <div className="flex items-center gap-2">
+                    <span className="flex-1 text-xs" style={{ color: theme.node.muted }}>自定义秒数</span>
+                    <SecondsInput value={seconds} integer={model?.scriptId === "usegoodai-video" || Boolean(spec)} theme={theme} onCommit={(value) => onConfigChange("videoSeconds", String(value))} />
+                    <span className="text-sm" style={{ color: theme.node.muted }}>s</span>
+                </div>            </SettingGroup>
             <SettingGroup title="模式" color={theme.node.muted}>
                 <div className="grid grid-cols-2 gap-2.5">
                     {videoModeOptions.map((item) => (
-                        <OptionPill key={item.value} selected={videoMode === item.value} disabled={item.value === "frames" && !framesSupported} theme={theme} onClick={() => onConfigChange("videoMode", item.value)}>
+                        <OptionPill key={item.value} selected={videoMode === item.value} theme={theme} onClick={() => onConfigChange("videoMode", item.value)}>
                             {item.label}
                         </OptionPill>
                     ))}
                 </div>
             </SettingGroup>
+            {spec ? <div className="space-y-1 border-t pt-3 text-xs" style={{ borderColor: theme.node.stroke, color: theme.node.muted }}>
+                {price ? <>
+                    <div className="flex items-center justify-between gap-2">
+                        <span>预估费用</span><span className="text-sm font-medium tabular-nums" style={{ color: theme.node.text }}>{Number(price.total.toPrecision(15))}</span>
+                    </div>
+                    <div className="text-right">目录金额 {price.amount}/{price.unit === "per_output_second" ? "输出秒" : "条"} · 以主站实际计费为准</div>
+                </> : <span>{combinations.length ? "目录未提供可确定的当前费用，可刷新模型列表。" : "目录未列出当前组合，可提交尝试，费用以主站为准。"}</span>}
+            </div> : null}
         </div>
     );
 }
 
 export function videoResolutionLabel(value: string) {
-    return `${parseVideoResolution(value)}p`;
+    const resolution = parseVideoResolution(value);
+    return isVideoResolution(resolution) ? `${resolution}p` : resolution;
 }
 
 export function videoSizeLabel(value: string) {
@@ -120,7 +156,6 @@ export function videoSizeLabel(value: string) {
 }
 
 export function videoSecondsLabel(value: string) {
-    if (String(value).trim() === "-1") return "智能";
     return `${value || "6"}s`;
 }
 
@@ -132,19 +167,9 @@ export function normalizeVideoModeValue(value: string | undefined) {
     return value === "reference" ? "reference" : "frames";
 }
 
-export function normalizeVideoSizeValue(value: string, resolution = "720") {
-    if (value === "auto") return "auto";
-    if (/^\d+x\d+$/.test(value || "")) return value;
-    const ratio = inferVideoRatio(value);
-    return ratio === "auto" ? "auto" : computeVideoSize(resolution, ratio);
-}
-
-export function normalizeVideoResolutionValue(value: string) {
-    return parseVideoResolution(value);
-}
-
 function updateDimension(key: "width" | "height", value: number | null, dimensions: { width: number; height: number }, onConfigChange: VideoSettingsPanelProps["onConfigChange"]) {
-    const next = Math.max(1, Math.floor(value || dimensions[key] || 720));
+    if (!Number.isSafeInteger(value) || value! <= 0 || value === dimensions[key]) return;
+    const next = value!;
     onConfigChange("videoSize", `${key === "width" ? next : dimensions.width}x${key === "height" ? next : dimensions.height}`);
 }
 
@@ -170,19 +195,19 @@ function SettingGroup({ title, color, children }: { title: string; color: string
 function ResolutionInput({ value, theme, onChange }: { value: string; theme: CanvasTheme; onChange: (value: string) => void }) {
     return (
         <label className="flex h-9 overflow-hidden rounded-full border text-sm" style={{ borderColor: theme.node.stroke, color: theme.node.text }}>
-            <input type="number" min={1} className="min-w-0 flex-1 bg-transparent px-3 text-center outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" value={value} onChange={(event) => onChange(event.target.value)} onMouseDown={(event) => event.stopPropagation()} />
-            <span className="grid w-7 place-items-center pr-1" style={{ color: theme.node.muted }}>
+            <input type="number" aria-label="自定义视频清晰度" min={1} key={value} defaultValue={value} className="min-w-0 flex-1 bg-transparent px-1 text-center outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" onBlur={(event) => { const next = event.currentTarget.valueAsNumber; if (Number.isSafeInteger(next) && next > 0) { if (String(next) !== value) onChange(String(next)); } else event.currentTarget.value = value; }} onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} onMouseDown={(event) => event.stopPropagation()} />
+            <span className="grid w-4 shrink-0 place-items-center pr-1" style={{ color: theme.node.muted }}>
                 p
             </span>
         </label>
     );
 }
 
-function DurationSlider({ seconds, theme, onChange }: { seconds: number; theme: CanvasTheme; onChange: (value: number) => void }) {
+function DurationSlider({ seconds, min, max, theme, onChange }: { seconds: number; min: number; max: number; theme: CanvasTheme; onChange: (value: number) => void }) {
     const [tipOpen, setTipOpen] = useState(false);
     const [tipInteraction, setTipInteraction] = useState<"keyboard" | "drag" | null>(null);
     const drag = useRef<{ pointerId: number; seconds: number; x: number } | null>(null);
-    const span = VIDEO_SECONDS_MAX - VIDEO_SECONDS_MIN;
+    const span = max - min;
     // MouseEvent 使用整数页面坐标，触摸使用实际触点坐标。
     const pointerX = (event: PointerEvent) => event.pointerType === "mouse" ? Math.floor(event.pageX) : event.pageX;
 
@@ -191,9 +216,9 @@ function DurationSlider({ seconds, theme, onChange }: { seconds: number; theme: 
         if (!start || event.pointerId !== start.pointerId) return;
         event.preventDefault();
         const delta = (pointerX(event) - start.x) / event.currentTarget.getBoundingClientRect().width * span;
-        const value = Math.max(VIDEO_SECONDS_MIN, Math.min(VIDEO_SECONDS_MAX, start.seconds + delta));
+        const value = Math.max(min, Math.min(max, start.seconds + delta));
         // 等距时沿用原滑块的取整顺序：端点、按下时的值、最近的整秒。
-        const next = [VIDEO_SECONDS_MIN, VIDEO_SECONDS_MAX, start.seconds, Math.round(value)].reduce((best, candidate) =>
+        const next = [min, max, start.seconds, Math.round(value)].reduce((best, candidate) =>
             Math.abs(candidate - value) < Math.abs(best - value) ? candidate : best);
         if (next !== seconds) onChange(next);
     }
@@ -212,14 +237,14 @@ function DurationSlider({ seconds, theme, onChange }: { seconds: number; theme: 
         if (event.key.startsWith("Arrow") && !event.shiftKey) return;
         // 翻页两秒，Shift+方向键一秒，普通方向键和端点仍由 Radix 处理。
         event.preventDefault();
-        const next = Number(clampVideoSeconds(String(seconds + delta)));
+        const next = Math.max(min, Math.min(max, seconds + delta));
         if (next !== seconds) onChange(next);
     }
 
     return <TooltipProvider>
         <Slider.Root className="group relative mx-[5px] my-[11px] flex h-3 min-w-0 flex-1 touch-none items-center py-1 select-none"
             style={{ "--duration-active": theme.node.activeStroke, "--duration-handle": theme.toolbar.panel, color: theme.node.text } as CSSProperties}
-            min={VIDEO_SECONDS_MIN} max={VIDEO_SECONDS_MAX} step={1} value={[seconds]} onValueChange={([value]) => onChange(value)}
+            min={min} max={max} step={1} value={[seconds]} onValueChange={([value]) => onChange(value)}
             onKeyDown={handleKey} onPointerMove={moveThumb}
             onPointerDown={(event) => { if (event.button === 0) setTipInteraction("drag"); else event.preventDefault(); }}
             onLostPointerCapture={() => { drag.current = null; setTipInteraction(null); }}>
@@ -229,7 +254,7 @@ function DurationSlider({ seconds, theme, onChange }: { seconds: number; theme: 
             <Tooltip open={tipOpen || tipInteraction !== null} onOpenChange={setTipOpen}>
                 <TooltipTrigger asChild>
                     <Slider.Thumb aria-label="视频秒数" aria-valuetext={`${seconds} 秒`}
-                        style={{ translate: `${(seconds - VIDEO_SECONDS_MIN) / span * 100 - 50}%` }}
+                        style={{ translate: `${(seconds - min) / span * 100 - 50}%` }}
                         onPointerDown={(event) => { if (event.button === 0) drag.current = { pointerId: event.pointerId, seconds, x: pointerX(event) }; }}
                         onFocus={(event) => { if (event.currentTarget.matches(":focus-visible")) setTipInteraction("keyboard"); }} onBlur={() => setTipInteraction(null)}
                         className="relative block size-2.5 cursor-pointer rounded-full outline-none before:absolute before:-inset-0.5 after:absolute after:inset-0 after:rounded-full after:bg-(--duration-handle) after:shadow-[0_0_0_2px_currentColor] hover:after:scale-120 focus:after:scale-120 hover:after:outline-5 focus:after:outline-5 after:outline-current/20" />
@@ -241,21 +266,28 @@ function DurationSlider({ seconds, theme, onChange }: { seconds: number; theme: 
     </TooltipProvider>;
 }
 
-function SecondsInput({ value, theme, onCommit }: { value: number; theme: CanvasTheme; onCommit: (value: number) => void }) {
+function SecondsInput({ value, integer, theme, onCommit }: { value: number; integer: boolean; theme: CanvasTheme; onCommit: (value: number) => void }) {
+    const [invalid, setInvalid] = useState(false);
     const commit = (input: HTMLInputElement) => {
-        const next = Number(clampVideoSeconds(input.value));
-        input.value = String(next);
-        onCommit(next);
+        const next = Number(input.value);
+        if (Number.isFinite(next) && next > 0 && (!integer || Number.isInteger(next))) {
+            setInvalid(false);
+            if (next !== value) onCommit(next);
+        } else {
+            input.value = Number.isFinite(value) ? String(value) : "";
+            setInvalid(true);
+        }
     };
 
     return (
+        <span className="flex flex-col items-end gap-1">
         <label className="flex h-9 w-[68px] shrink-0 overflow-hidden rounded-xl text-sm" style={{ background: theme.node.fill, color: theme.node.text }}>
             <input
                 type="number"
-                min={VIDEO_SECONDS_MIN}
-                max={VIDEO_SECONDS_MAX}
+                aria-label="自定义视频秒数"
+                step={integer ? 1 : "any"}
                 className="min-w-0 flex-1 bg-transparent px-2 text-center outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-                defaultValue={value}
+                defaultValue={Number.isFinite(value) ? value : ""}
                 key={value}
                 onBlur={(event) => commit(event.currentTarget)}
                 onKeyDown={(event) => {
@@ -264,6 +296,8 @@ function SecondsInput({ value, theme, onCommit }: { value: number; theme: Canvas
                 onMouseDown={(event) => event.stopPropagation()}
             />
         </label>
+        {invalid ? <span role="status" className="text-xs" style={{ color: theme.node.muted }}>{integer ? "请输入正整数" : "请输入正数"}</span> : null}
+        </span>
     );
 }
 
@@ -273,7 +307,7 @@ function DimensionInput({ prefix, value, disabled, theme, onChange }: { prefix: 
             <span className="grid w-9 place-items-center" style={{ color: theme.node.muted }}>
                 {prefix}
             </span>
-            <input type="number" min={1} disabled={disabled} className="min-w-0 flex-1 bg-transparent px-2 outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" value={value || ""} onChange={(event) => onChange(Number(event.target.value) || null)} onMouseDown={(event) => event.stopPropagation()} />
+            <input type="number" min={1} disabled={disabled} className="min-w-0 flex-1 bg-transparent px-2 outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none" key={value} defaultValue={value || ""} onBlur={(event) => { const next = event.currentTarget.valueAsNumber; if (Number.isSafeInteger(next) && next > 0 && next !== value) onChange(next); else event.currentTarget.value = String(value); }} onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} onMouseDown={(event) => event.stopPropagation()} />
         </label>
     );
 }

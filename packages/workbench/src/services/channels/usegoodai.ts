@@ -6,7 +6,7 @@ import {
     isUseGoodAIManagedId, USEGOODAI_API_URL, USEGOODAI_DEFAULT_IMAGE_MODEL,
     useGoodAIAccountId, useGoodAIChannelId, type UseGoodAIPurpose,
 } from "@workbench/constant/usegoodai";
-import { detectUseGoodAIModel } from "@workbench/lib/model-utils";
+import { detectUseGoodAIModel, normalizeUseGoodAIModel } from "@workbench/lib/model-utils";
 import { callScriptsReady } from "@workbench/stores/use-call-script-store";
 import { createModelChannel, decodeGroupModel, encodeGroupModel, getModelConfigIssue, showUseGoodAIChannels, useConfigStore } from "@workbench/stores/use-config-store";
 import { channels } from "./runtime";
@@ -263,7 +263,7 @@ export async function connectUseGoodAI(data: UseGoodAIConnect, guard: AccountGua
                 const merged = new Map(group.models.map((item) => [item.name, item]));
                 for (const item of previous?.models ?? []) {
                     if (item.name !== modelId && names.includes(item.name) && item.capability !== "video" && merged.get(item.name)?.capability !== "video" && (!purpose || purpose === "text" || item.capability === "text")) {
-                        merged.set(item.name, item);
+                        merged.set(item.name, normalizeUseGoodAIModel(item));
                     }
                 }
                 group.models = [...merged.values()];

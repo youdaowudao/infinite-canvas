@@ -1,4 +1,5 @@
 import { type ReactNode } from "react";
+import { OptionValueInput } from "./option-value-input";
 
 import { normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue } from "@workbench/lib/audio-generation";
 import { normalizeGenerationOptions, visibleOptions } from "@workbench/lib/generation-options";
@@ -20,9 +21,9 @@ export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const format = normalizeAudioFormatValue(config.audioFormat);
     const speed = normalizeAudioSpeedValue(config.audioSpeed);
     const options = normalizeGenerationOptions(config.generationOptions);
-    const voiceList = visibleOptions(options.audioVoice.filter((option) => option.enabled), voice);
-    const formatList = visibleOptions(options.audioFormat.filter((option) => option.enabled), format);
-    const speedList = visibleOptions(options.audioSpeed.filter((option) => option.enabled), speed);
+    const voiceList = visibleOptions(options.audioVoice, voice);
+    const formatList = visibleOptions(options.audioFormat, format);
+    const speedList = visibleOptions(options.audioSpeed, speed);
 
     return (
         <div className={className} style={{ color: theme.node.text }} onMouseDown={(event) => event.stopPropagation()}>
@@ -35,6 +36,7 @@ export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         </OptionPill>
                     ))}
                 </div>
+                <OptionValueInput label="自定义音色" value={voice} theme={theme} onCommit={(value) => onConfigChange("audioVoice", value)} />
             </SettingGroup>
             <SettingGroup title="格式" color={theme.node.muted}>
                 <div className="grid grid-cols-3 gap-2.5">
@@ -44,6 +46,7 @@ export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         </OptionPill>
                     ))}
                 </div>
+                <OptionValueInput label="自定义音频格式" value={format} theme={theme} onCommit={(value) => onConfigChange("audioFormat", value)} />
             </SettingGroup>
             <SettingGroup title="语速" color={theme.node.muted}>
                 <div className="grid grid-cols-4 gap-2.5">
@@ -55,14 +58,18 @@ export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = 
                 </div>
                 <input
                     type="number"
-                    min={0.25}
-                    max={4}
-                    step={0.05}
+                    aria-label="自定义语速"
+                    step="any"
                     className="h-9 w-full rounded-full border bg-transparent px-3 text-center text-sm outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                     style={{ borderColor: theme.node.stroke, color: theme.node.text, WebkitTextFillColor: theme.node.text }}
-                    value={config.audioSpeed || "1"}
-                    onChange={(event) => onConfigChange("audioSpeed", event.target.value)}
-                    onBlur={(event) => onConfigChange("audioSpeed", normalizeAudioSpeedValue(event.target.value))}
+                    key={speed}
+                    defaultValue={speed}
+                    onBlur={(event) => {
+                        const next = event.currentTarget.valueAsNumber;
+                        if (Number.isFinite(next) && next > 0) onConfigChange("audioSpeed", String(next));
+                        else event.currentTarget.value = speed;
+                    }}
+                    onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
                     onMouseDown={(event) => event.stopPropagation()}
                 />
             </SettingGroup>

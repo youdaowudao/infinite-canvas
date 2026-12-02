@@ -9,15 +9,13 @@ export const agnesScripts: CallScript[] = [
         logo: "/icons/agnes.png",
         capability: "image",
         source: createCallScriptSource("image", String.raw`const { model, prompt, images, options, utils } = params;
-if (!options.size) {
+if (!options.size && !options.resolution) {
     throw new Error("SCRIPT_IMAGE_SIZE_REQUIRED");
 }
 const body = {
     model,
     prompt,
-    size: ["1K", "2K", "3K", "4K"].includes(options.resolution)
-        ? options.resolution
-        : options.size,
+    size: options.resolution || options.size,
     ...(options.ratio ? { ratio: options.ratio } : {}),
     ...(images.length
         ? {

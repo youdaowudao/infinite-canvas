@@ -1,3 +1,5 @@
+import type { ImageSizeIntent } from "@infinite-canvas/shared/model-http";
+
 export const mediaScaleOptions = ["1k", "2k", "4k", "auto"] as const;
 export const mediaRatioOptions = [
     { value: "1:1", width: 1, height: 1 },
@@ -29,7 +31,7 @@ export function parseAspectRatio(value: string) {
     if (!match) return null;
     const width = Number(match[1]);
     const height = Number(match[2]);
-    if (!width || !height) return null;
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
     return { width, height };
 }
 
@@ -46,12 +48,16 @@ export const videoRatioOptions = [
 export const VIDEO_SECONDS_MIN = 4;
 export const VIDEO_SECONDS_MAX = 30;
 
+export function isMediaScale(value: string) {
+    return value.toLowerCase() === "auto" || (/^\d+(?:\.\d+)?k$/i.test(value) && Number.isFinite(Number(value.slice(0, -1))) && Number(value.slice(0, -1)) > 0)
+        || (/^\d+$/.test(value) && Number.isSafeInteger(Number(value)) && Number(value) > 0);
+}
+
 export function normalizeMediaScale(value: string | undefined) {
     const scale = String(value || "").trim().toLowerCase();
-    if (scale === "2k" || scale === "2048") return "2k";
-    if (scale === "4k" || scale === "3840") return "4k";
     if (scale === "auto") return "auto";
-    if (mediaScaleOptions.includes(scale as (typeof mediaScaleOptions)[number])) return scale;
+    if (/^\d+(?:\.\d+)?k$/.test(scale) && Number(scale.slice(0, -1)) > 0) return scale;
+    if (/^\d+$/.test(scale) && Number(scale) > 0) return scale;
     return "1k";
 }
 
@@ -64,9 +70,7 @@ export function inferMediaScale(size: string, storedScale?: string) {
     const presetScale = Object.keys(imageSizePresets).find((scale) => Object.values(imageSizePresets[scale]).includes(`${pixels.width}x${pixels.height}`));
     if (presetScale) return presetScale;
     const longSide = Math.max(pixels.width, pixels.height);
-    if (longSide >= 3072) return "4k";
-    if (longSide >= 1536) return "2k";
-    return "1k";
+    return String(longSide);
 }
 
 export function inferMediaRatio(size: string, fallback = "1:1") {
@@ -79,15 +83,7 @@ export function inferMediaRatio(size: string, fallback = "1:1") {
     }
     const pixels = parsePixelSize(size) || parseAspectRatio(size);
     if (!pixels) return fallback;
-    const target = pixels.width / pixels.height;
-    return mediaRatioOptions
-        .filter((item) => item.value !== "auto")
-        .reduce((best, item) => {
-            const current = item.width / item.height;
-            const bestOption = mediaRatioOptions.find((option) => option.value === best);
-            const bestRatio = (bestOption?.width || 1) / Math.max(1, bestOption?.height || 1);
-            return Math.abs(current - target) < Math.abs(bestRatio - target) ? item.value : best;
-        }, fallback);
+    return reducedRatio(pixels.width, pixels.height);
 }
 
 export function computeMediaSize(scale: string, ratio: string) {
@@ -98,11 +94,12 @@ export function computeMediaSize(scale: string, ratio: string) {
     if (preset) return preset;
     const parsed = parseAspectRatio(ratio);
     if (!parsed) return "auto";
-    const longSide = normalizedScale === "4k" ? 3840 : normalizedScale === "2k" ? 2048 : 1536;
+    const longSide = normalizedScale === "4k" ? 3840 : normalizedScale === "2k" ? 2048 : normalizedScale === "1k" ? 1536
+        : normalizedScale.endsWith("k") ? Number(normalizedScale.slice(0, -1)) * 1024 : Number(normalizedScale);
     const landscape = parsed.width >= parsed.height;
     const width = landscape ? longSide : (longSide * parsed.width) / parsed.height;
     const height = landscape ? (longSide * parsed.height) / parsed.width : longSide;
-    const align = (value: number) => Math.max(16, Math.round(value / 16) * 16);
+    const align = (value: number) => Math.max(1, Math.round(value));
     return `${align(width)}x${align(height)}`;
 }
 
@@ -113,17 +110,21 @@ export function readMediaDimensions(size: string, scale: string, ratio: string) 
     return parsePixelSize(computed) || { width: 0, height: 0 };
 }
 
-export function clampVideoSeconds(value: string) {
-    const seconds = Math.floor(Number(value) || 6);
-    return String(Math.max(VIDEO_SECONDS_MIN, Math.min(VIDEO_SECONDS_MAX, seconds)));
+/** 常用滑块范围只是快捷选择，不限制实际提交的秒数。 */
+export function normalizeVideoSeconds(value: string) {
+    return String(value || "").trim() || "6";
+}
+
+export function isVideoResolution(value: string) {
+    return /^\d+p?$/i.test(value) && Number.isSafeInteger(Number(value.replace(/p$/i, ""))) && Number(value.replace(/p$/i, "")) > 0;
 }
 
 export function parseVideoResolution(value: string | undefined) {
     const raw = String(value || "").trim().toLowerCase();
     if (raw === "low") return "480";
     if (raw === "auto" || raw === "high" || raw === "medium") return "720";
-    const number = raw.replace(/p$/i, "");
-    return /^\d+$/.test(number) && Number(number) > 0 ? number : "720";
+    if (!raw) return "720";
+    return isVideoResolution(raw) ? String(Number(raw.replace(/p$/i, ""))) : raw;
 }
 
 export function inferVideoRatio(size: string) {
@@ -132,15 +133,10 @@ export function inferVideoRatio(size: string) {
     if (parseAspectRatio(size)) return size;
     const pixels = parsePixelSize(size) || parseAspectRatio(size);
     if (!pixels) return "16:9";
-    const target = pixels.width / pixels.height;
-    return videoRatioOptions
-        .filter((item) => item.value !== "auto")
-        .reduce((best, item) => {
-            const current = item.width / item.height;
-            const bestOption = videoRatioOptions.find((option) => option.value === best);
-            const bestRatio = (bestOption?.width || 16) / (bestOption?.height || 9);
-            return Math.abs(current - target) < Math.abs(bestRatio - target) ? item.value : best;
-        }, "16:9");
+    for (const { value } of videoRatioOptions) {
+        if (value !== "auto" && computeVideoSize(String(Math.min(pixels.width, pixels.height)), value) === size) return value;
+    }
+    return reducedRatio(pixels.width, pixels.height);
 }
 
 export function computeVideoSize(resolution: string, ratio: string) {
@@ -163,4 +159,23 @@ export function readVideoDimensions(size: string, resolution: string, ratio: str
 
 function evenRound(value: number) {
     return Math.max(2, Math.round(value / 2) * 2);
+}
+
+export function reducedRatio(width: number, height: number) {
+    if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) return `${width}:${height}`;
+    let a = width, b = height;
+    while (b) [a, b] = [b, a % b];
+    return `${width / a}:${height / a}`;
+}
+
+
+export function readImageSizeIntent(size: string, intent?: ImageSizeIntent | null) {
+    return intent && computeMediaSize(intent.scale, intent.ratio) === size ? intent : undefined;
+}
+
+
+export function fixedImageSize(size: string, intent: ImageSizeIntent | null | undefined, ratio: string) {
+    const selected = readImageSizeIntent(size, intent)?.scale ?? inferMediaScale(size);
+    const scale = selected === "auto" ? "2k" : selected;
+    return { size: computeMediaSize(scale, ratio), imageSizeIntent: { scale, ratio } };
 }

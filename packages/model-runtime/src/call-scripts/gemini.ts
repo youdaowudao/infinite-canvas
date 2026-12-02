@@ -24,23 +24,9 @@ const parts = [
         }),
     )),
 ];
-const { count, ratio, resolution, size } = options;
-const supportedRatios = ["1:1", "1:4", "1:8", "2:3", "3:2", "3:4", "4:1", "4:3", "4:5", "5:4", "8:1", "9:16", "16:9", "21:9"];
-let aspectRatio;
-if (ratio) {
-    const [width, height] = ratio.split(":").map(Number);
-    const target = width / height;
-    aspectRatio = supportedRatios.reduce((best, item) => {
-        const [currentWidth, currentHeight] = item.split(":").map(Number);
-        const [bestWidth, bestHeight] = best.split(":").map(Number);
-        return Math.abs(currentWidth / currentHeight - target) < Math.abs(bestWidth / bestHeight - target) ? item : best;
-    });
-}
-let imageSize = resolution;
-if (!imageSize && size) {
-    const edge = Math.max(...size.split("x").map(Number));
-    imageSize = edge <= 768 ? "512" : edge <= 1536 ? "1K" : edge <= 3072 ? "2K" : "4K";
-}
+const { count, ratio, resolution } = options;
+const aspectRatio = ratio;
+const imageSize = resolution;
 const results = await Promise.all(
     Array.from({ length: count }, async () => {
         const data = await utils.request({
@@ -95,9 +81,6 @@ return results.flat();`),
         logo: "/icons/gemini.svg",
         capability: "text",
         source: createCallScriptSource("text", String.raw`if (params.tools) {
-    if (params.reasoningEffort === "xhigh") {
-        throw new Error("TEXT_REASONING_UNSUPPORTED");
-    }
     return params.utils.runTextAgent("gemini", {
         providerOptions: params.reasoningEffort === "auto" ? undefined : {
             google: { thinkingConfig: { thinkingLevel: params.reasoningEffort } },

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { StorageError } from "./storage-data.js";
-import { remoteVideoIdentitySchema, videoChannelFingerprintSchema } from "./model-http.js";
+import { imageSizeIntentSchema, remoteVideoIdentitySchema, videoChannelFingerprintSchema } from "./model-http.js";
 import type { ArchiveResource } from "./work-archive.js";
 
 const text = z.string();
@@ -130,7 +130,7 @@ const record = z.object({
 const config = z.object({ model: text, size: text });
 export const generationRecordSchemas = {
     image: record.extend({
-        config: config.extend({ imageModel: text, quality: text, count: text }),
+        config: config.extend({ imageModel: text, quality: text, count: text, imageSizeIntent: imageSizeIntentSchema.nullable().optional() }),
         successCount: number, failCount: number, imageCount: number, quality: text,
         images: z.array(result.extend({ dataUrl: text.optional() }).transform(portableMedia)),
     }),

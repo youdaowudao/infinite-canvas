@@ -12,15 +12,16 @@ export const videoRelaySpecSchema = z.object({
     protocol: z.literal("openai_video_relay"),
     combinations: z.array(z.object({
         resolution: z.string(),
-        seconds: z.object({ min: positiveInt.optional(), max: positiveInt.optional(), values: z.array(positiveInt).optional() }),
+        seconds: z.object({ min: positiveInt.optional(), max: positiveInt.optional(), values: z.array(positiveInt).optional() }).passthrough(),
         references: z.object({
             max_images: count.optional(), max_videos: count.optional(), max_audios: count.optional(), max_total: count.optional(),
-            min_videos: count, allow_first_frame: z.boolean().optional(), allow_last_frame: z.boolean().optional(),
+            min_videos: count.optional(), allow_first_frame: z.boolean().optional(), allow_last_frame: z.boolean().optional(),
             allow_image_base64: z.boolean().optional(), image_base64_max_bytes: positiveInt.optional(), base64_total_max_bytes: positiveInt.optional(),
             allow_audio_only: z.boolean().optional(), require_image_or_video: z.boolean().optional(),
-        }),
-    })),
-});
+        }).passthrough(),
+        price: z.object({ unit: z.string(), amount: z.number().nonnegative() }).passthrough().optional(),
+    }).passthrough()),
+}).passthrough();
 export type VideoRelaySpec = z.infer<typeof videoRelaySpecSchema>;
 
 export type ChannelModel = {
@@ -89,7 +90,7 @@ export const channelsSchema = z.array(z.object({
         id: z.string(), name: z.string(), apiKey: z.string(), hasApiKey: z.boolean().optional(),
         models: z.array(z.object({
             name: z.string(), capability: z.enum(modelCapabilities), scriptId: z.string().optional(), videoSpec: videoRelaySpecSchema.optional(),
-            agentSettings: z.object({ contextWindow: z.number().optional(), reasoningEffort: z.enum(["auto", "low", "medium", "high", "xhigh"]).optional(), autoCompact: z.boolean().optional() }).optional(),
+            agentSettings: z.object({ contextWindow: z.number().optional(), reasoningEffort: z.string().min(1).optional(), autoCompact: z.boolean().optional() }).optional(),
         })),
     })),
 }));

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { getModelErrorMessage } from "@infinite-canvas/model-runtime/execute";
 import { test } from "node:test";
 import { lexer, walkTokens } from "marked";
 import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
@@ -710,11 +711,75 @@ for (const video of videoFixtures) {
     });
 }
 
+
+fixtures.find((fixture) => fixture.id === "gemini-image")!.cases.push({
+    name: "Gemini 自定义档位与比例原值提交，不猜测像素档",
+    input: { options: { resolution: "6.5K", ratio: "5:1", size: "6656x1331" } },
+    steps: [{ method: "post", url: root + "/v1beta/models/test-model:generateContent", headers: google, data: {
+        contents: [{ role: "user", parts: [{ text: "测试提示词" }] }],
+        generationConfig: { responseModalities: ["TEXT", "IMAGE"], imageConfig: { aspectRatio: "5:1", imageSize: "6.5K" } },
+    }, response: { candidates: [{ content: { parts: [{ inlineData: { mimeType: "image/png", data: "AA==" } }] } }] } }],
+    result: [imageData],
+});
+fixtures.find((fixture) => fixture.id === "gemini-image")!.cases.push({
+    name: "Gemini 512 数字档与自动比例独立传递",
+    input: { options: { resolution: "512", ratio: undefined, size: undefined } },
+    steps: [{ method: "post", url: root + "/v1beta/models/test-model:generateContent", headers: google, data: {
+        contents: [{ role: "user", parts: [{ text: "测试提示词" }] }],
+        generationConfig: { responseModalities: ["TEXT", "IMAGE"], imageConfig: { imageSize: "512" } },
+    }, response: { candidates: [{ content: { parts: [{ inlineData: { mimeType: "image/png", data: "AA==" } }] } }] } }],
+    result: [imageData],
+});
+for (const id of ["openai-audio", "openai-chat-audio"]) {
+    fixtures.find((fixture) => fixture.id === id)!.cases.push({
+        name: "明确非正语速不能被变成默认速度发单",
+        input: { options: { speed: "0" } }, steps: [], error: /MODEL_PARAMETER_INVALID/,
+    });
+}
+fixtures.find((fixture) => fixture.id === "agnes-image")!.cases.push({
+    name: "Agnes 自动比例时仍提交明确的分辨率档名",
+    input: { options: { resolution: "2K", ratio: undefined, size: undefined } },
+    steps: [{ method: "post", url: root + "/v1/images/generations", headers: bearer, data: {
+        model: "test-model", prompt: "测试提示词", size: "2K", return_base64: true,
+    }, response: { data: [imageUrl] } }],
+    result: [imageUrl],
+});
+fixtures.find((fixture) => fixture.id === "agnes-image")!.cases.push({
+    name: "Agnes 明确像素规格不被换成分辨率档",
+    input: { options: { resolution: undefined, ratio: "384:125", size: "3072x1000" } },
+    steps: [{ method: "post", url: root + "/v1/images/generations", headers: bearer, data: {
+        model: "test-model", prompt: "测试提示词", size: "3072x1000", ratio: "384:125", return_base64: true,
+    }, response: { data: [imageUrl] } }],
+    result: [imageUrl],
+});
+fixtures.find((fixture) => fixture.id === "openai-audio")!.cases.push({
+    name: "Speech 自定义音色、格式和语速原值提交",
+    input: { model: "muse-tts", options: { voice: "custom-voice", format: "m4a", speed: "4.125", instructions: "自然" } },
+    steps: [{ method: "post", url: root + "/v1/audio/speech", headers: bearer, data: {
+        model: "muse-tts", input: "测试提示词", voice: "custom-voice", response_format: "m4a", speed: 4.125, instructions: "自然",
+    }, responseType: "blob", response: audioBlob }],
+    result: audioBlob,
+});
+fixtures.find((fixture) => fixture.id === "openai-image")!.cases.push({
+    name: "Images 自定义尺寸和质量交由服务判断",
+    input: { options: { size: "4097x1001", quality: "custom-quality" } },
+    steps: [{ method: "post", url: root + "/v1/images/generations", headers: bearer,
+        data: { model: "test-model", prompt: "测试提示词", n: 1, output_format: "png", size: "4097x1001", quality: "custom-quality", background: "transparent", response_format: "b64_json" },
+        response: { data: [{ b64_json: "AA==" }] } }],
+    result: [{ b64_json: "AA==" }],
+});
+
 const useGoodAIBody = { model: "test-model", prompt: "测试提示词", seconds: 6, resolution: "720p", aspect_ratio: "16:9" };
 const useGoodAIQuery = { method: "get", url: root + "/v1/videos/task-1", headers: bearer };
 fixtures.push({
     id: "usegoodai-video",
     cases: [
+        ...[1, 3, 15, 40, 50, 60].map((seconds): Case => ({
+            name: `目录时长 ${seconds} 秒原值传给主站`,
+            input: { options: { seconds: String(seconds) } },
+            steps: [{ method: "post", url: root + "/v1/videos", headers: bearer, data: { ...useGoodAIBody, seconds }, response: { id: "task-1" } }],
+            result: { id: "task-1" },
+        })),
         { name: "文生视频使用主站 JSON", steps: [{ method: "post", url: root + "/v1/videos", headers: bearer, data: useGoodAIBody, response: { id: "task-1" } }], result: { id: "task-1" } },
         { name: "多素材参考保持图片 Base64 与音视频链接", input: { images: [imageUrl, "blob:image"], videos: [videoUrl], audios: [audioUrl], options: { mode: "reference" } },
             steps: [{ method: "post", url: root + "/v1/videos", headers: bearer, data: { ...useGoodAIBody, images: [imageUrl, imageData], videos: [videoUrl], audios: [audioUrl] }, response: { id: "task-1" } }], result: { id: "task-1" } },
@@ -949,3 +1014,7 @@ for (const fixture of fixtures) {
         }
     });
 }
+
+test("Speech 二进制请求的上游 JSON 错误仍可读取", () => {
+    assert.equal(getModelErrorMessage(new TextEncoder().encode(JSON.stringify({ error: { message: "unsupported voice" } }))), "unsupported voice");
+});

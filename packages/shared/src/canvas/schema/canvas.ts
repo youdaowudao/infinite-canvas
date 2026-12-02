@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { imageSizeIntentSchema } from "../../model-http.js";
 import { pluginJsonSchema, projectDomainDeclarationSchema, type PluginJsonValue } from "../../plugins.js";
 
 export enum CanvasNodeType {
@@ -50,8 +51,9 @@ export const nodeMetadataSchema = z.object({
     fontSize: z.number().optional(),
     generationType: z.enum(["generation", "edit"]).optional(),
     model: z.string().optional(),
-    reasoningEffort: z.enum(["auto", "low", "medium", "high", "xhigh"]).optional(),
+    reasoningEffort: z.string().min(1).optional(),
     size: z.string().optional(),
+    imageSizeIntent: imageSizeIntentSchema.nullable().optional(),
     quality: z.string().optional(),
     background: z.string().optional(),
     count: z.number().optional(),

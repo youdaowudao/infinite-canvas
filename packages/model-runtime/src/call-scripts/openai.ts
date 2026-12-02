@@ -12,23 +12,12 @@ export const openaiScripts: CallScript[] = [
         source: createCallScriptSource("image", String.raw`const { model, prompt, images, apiKey, options, utils } = params;
 // 图片生成与编辑；参考图存在时使用编辑请求。
 const { size, count } = options;
-const quality = ["low", "medium", "high", "xhigh", "max"].includes(options.quality) ? options.quality : undefined;
+const quality = options.quality && options.quality !== "auto" ? options.quality : undefined;
 const background = options.background === "transparent" ? "transparent" : undefined;
-// 沿用此调用方式原有的尺寸约束，其他脚本自行决定支持的尺寸。
+// 仅检查请求尺寸格式；具体尺寸规格由服务决定。
 if (size) {
     const [width, height] = size.split("x").map(Number);
-    if (
-        !Number.isInteger(width) ||
-        !Number.isInteger(height) ||
-        width <= 0 ||
-        height <= 0 ||
-        width % 16 ||
-        height % 16 ||
-        Math.max(width, height) > 3840 ||
-        Math.max(width, height) / Math.min(width, height) > 3 ||
-        width * height < 655360 ||
-        width * height > 8294400
-    ) {
+    if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
         throw new Error("unsupported image size");
     }
 }
@@ -317,12 +306,12 @@ return { id: created.id };`),
         capability: "audio",
         source: createCallScriptSource("audio", String.raw`const { model, prompt, options, utils } = params;
 const { instructions } = options;
-const voices = ["alloy", "ash", "ballad", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer", "verse", "marin", "cedar"];
-const formats = ["mp3", "wav", "opus", "aac", "flac", "pcm"];
-const voice = voices.includes(options.voice) ? options.voice : "alloy";
-const format = formats.includes(options.format) ? options.format : "mp3";
-const value = Number(options.speed);
-const speed = Number.isFinite(value) ? Math.max(0.25, Math.min(4, Number(value.toFixed(2)))) : 1;
+const voice = options.voice || "alloy";
+const format = options.format || "mp3";
+const speed = Number(options.speed === undefined || options.speed === "" ? 1 : options.speed);
+if (!Number.isFinite(speed) || speed <= 0) {
+    throw new Error("MODEL_PARAMETER_INVALID");
+}
 return await utils.http.post(
     "/audio/speech",
     {
@@ -428,7 +417,7 @@ return results.flat();`),
         capability: "image",
         source: createCallScriptSource("image", String.raw`const { model, prompt, images, apiKey, options, utils } = params;
 const { size, count } = options;
-const quality = ["low", "medium", "high", "xhigh", "max"].includes(options.quality) ? options.quality : undefined;
+const quality = options.quality && options.quality !== "auto" ? options.quality : undefined;
 const background = options.background === "transparent" ? "transparent" : undefined;
 const content = [
     {
@@ -582,12 +571,12 @@ return text;`),
         capability: "audio",
         source: createCallScriptSource("audio", String.raw`const { model, prompt, options, utils } = params;
 const { instructions } = options;
-const voices = ["alloy", "ash", "ballad", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer", "verse", "marin", "cedar"];
-const formats = ["mp3", "wav", "opus", "aac", "flac", "pcm"];
-const voice = voices.includes(options.voice) ? options.voice : "alloy";
-const format = formats.includes(options.format) ? options.format : "mp3";
-const value = Number(options.speed);
-const speed = Number.isFinite(value) ? Math.max(0.25, Math.min(4, Number(value.toFixed(2)))) : 1;
+const voice = options.voice || "alloy";
+const format = options.format || "mp3";
+const speed = Number(options.speed === undefined || options.speed === "" ? 1 : options.speed);
+if (!Number.isFinite(speed) || speed <= 0) {
+    throw new Error("MODEL_PARAMETER_INVALID");
+}
 const response = await utils.http.post("/chat/completions", {
     model,
     modalities: ["text", "audio"],

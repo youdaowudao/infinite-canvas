@@ -54,6 +54,7 @@ export function buildImageGenerationMetadata(type: CanvasImageGenerationType, co
         generationType: type,
         model: config.model,
         size: config.size,
+        imageSizeIntent: config.imageSizeIntent,
         quality: config.quality,
         ...(config.background ? { background: config.background } : {}),
         count,

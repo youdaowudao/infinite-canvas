@@ -1,4 +1,4 @@
-import { computeMediaSize, inferMediaScale } from "@workbench/lib/media-size";
+import { fixedImageSize } from "@workbench/lib/media-size";
 import { commitHostTransaction } from "@workbench/lib/canvas/host-transaction";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { toast } from "sonner";
@@ -171,7 +171,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
         if (request?.webVideoSubmissionId === submissionId) request.webVideoSubmissionId = undefined;
         setGenerationNodes((nodes) => nodes.map((node) => {
             if (node.id !== nodeId) return node;
-            const uploadError = error instanceof ModelExecutionError && ["SCRIPT_REFERENCE_IMAGE_LIMIT", "SCRIPT_REFERENCE_UPLOAD_FAILED", "SCRIPT_REFERENCE_UPLOAD_EXPIRED", "SCRIPT_REFERENCE_UPLOAD_REJECTED",
+            const uploadError = error instanceof ModelExecutionError && ["MODEL_PARAMETER_INVALID", "SCRIPT_REFERENCE_IMAGE_LIMIT", "SCRIPT_REFERENCE_UPLOAD_FAILED", "SCRIPT_REFERENCE_UPLOAD_EXPIRED", "SCRIPT_REFERENCE_UPLOAD_REJECTED",
                 "SCRIPT_STORAGE_REQUIRED", "SCRIPT_STORAGE_PUBLIC_URL_REQUIRED", "SCRIPT_STORAGE_UPLOAD_FAILED", "MODEL_REFERENCE_MISSING", "SCRIPT_REFERENCE_READ_FAILED"].includes(error.code);
             const receipt = node.metadata?.webVideoUpload;
             // 已知在实际请求前失败时，仍可用原批次；未知提交不能自动继续。
@@ -410,6 +410,8 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             const definition = getNodeDefinition(sourceNode.type);
             if ((definition?.useBuiltinPanel && definition.useBuiltinPanel.mode !== mode) || sourceNode.type === CanvasNodeType.Group) throw new PluginError("PLUGIN_OPERATION_FAILED");
             const generationConfig = buildGenerationConfig(effectiveConfig, sourceNode, mode);
+            if (mode === "image" && !definition?.useBuiltinPanel?.writeBackToSelf) getGenerationCount(generationConfig.count);
+            if (mode === "text") getGenerationCount(String(sourceNode.metadata?.textCount ?? 1));
             if (!isAiConfigReady(generationConfig, generationConfig.model)) {
                 openConfigDialog(true, "builtin:channels", generationConfig.model);
                 throw new ModelExecutionError("MODEL_CONFIG_MISSING");
@@ -424,8 +426,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                 if (!scene) throw new PluginError("PLUGIN_OPERATION_FAILED");
                 const fullPrompt = (builtinPanel.promptPrefix || "") + scene;
                 const fixedRatio = builtinPanel.imageAspectRatio;
-                const scale = inferMediaScale(generationConfig.size);
-                const imageConfig = fixedRatio ? { ...generationConfig, size: computeMediaSize(scale === "auto" ? "2k" : scale, fixedRatio) } : generationConfig;
+                const imageConfig = fixedRatio ? { ...generationConfig, ...fixedImageSize(generationConfig.size, generationConfig.imageSizeIntent, fixedRatio) } : generationConfig;
                 const context = buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, fullPrompt, commandContext.scope);
                 setRunningNodeId(nodeId);
                 const controller = startGenerationRequest(nodeId, nodeId, nodeId, new AbortController(), AbortSignal.any([commandContext.signal, context.signal]));
@@ -594,7 +595,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                     return;
                 }
 
-                const textCount = getGenerationCount(String(sourceNode.metadata?.textCount || 1));
+                const textCount = getGenerationCount(String(sourceNode.metadata?.textCount ?? 1));
                 const textIds = Array.from({ length: textCount }, () => nanoid());
                 begin({
                     model: generationConfig.model, reasoningEffort: generationConfig.reasoningEffort, textCount,
@@ -717,7 +718,8 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                 await pollVideoNodeTask(node, false, commandContext.signal);
                 return;
             }
-            if (node.type === CanvasNodeType.Text && !imageId && (node.metadata?.textCount || 1) > 1) {
+            if (node.type === CanvasNodeType.Text) getGenerationCount(String(node.metadata?.textCount ?? 1));
+            if (node.type === CanvasNodeType.Text && !imageId && (node.metadata?.textCount ?? 1) > 1) {
                 await handleGenerateNode(node.id, "text", node.metadata?.composerContent ?? node.metadata?.prompt ?? "", commandContext);
                 return;
             }
@@ -730,6 +732,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                           model: savedImageMetadata.model || effectiveConfig.imageModel || effectiveConfig.model,
                           quality: savedImageMetadata.quality || effectiveConfig.quality,
                           size: savedImageMetadata.size || effectiveConfig.size,
+                          imageSizeIntent: savedImageMetadata.imageSizeIntent,
                           background: savedImageMetadata.background ?? effectiveConfig.background,
                           count: "1",
                       }

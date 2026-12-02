@@ -7,7 +7,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@infinite-canvas/plugin
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@infinite-canvas/plugin-sdk/ui/select";
 import { Switch } from "@infinite-canvas/plugin-sdk/ui/switch";
 import type { AgentModelSettings, ReasoningEffort } from "@infinite-canvas/shared/model-execution";
-import { reasoningEffortLabel } from "@workbench/components/text-settings-panel";
+import { reasoningEffortLabel, reasoningEffortOptions } from "@workbench/components/text-settings-panel";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { findGroupModel, updateChannels, useConfigStore } from "@workbench/stores/use-config-store";
 
@@ -27,7 +27,8 @@ export function CreateAgentSettings() {
             }),
         })).catch(() => toast.error("模型设置尚未保存，请检查连接后重试。", { ...workbenchMessageOptions.error, id: "create-agent-model-save" }));
     };
-    const efforts: ReasoningEffort[] = target?.model?.scriptId === "gemini-text" ? ["auto", "low", "medium", "high"] : ["auto", "low", "medium", "high", "xhigh"];
+    const effort = settings?.reasoningEffort ?? config.reasoningEffort;
+    const efforts = [...new Set([...reasoningEffortOptions, effort])];
     const commit = (input: HTMLInputElement) => {
         if (Number.isFinite(input.valueAsNumber)) {
             const next = Math.max(1, Math.round(input.valueAsNumber));
@@ -69,13 +70,16 @@ export function CreateAgentSettings() {
                 </div>
                 <div className="flex items-center justify-between gap-3 text-sm">
                     <label htmlFor="create-agent-reasoning-effort">思考层级</label>
-                    <Select value={settings?.reasoningEffort ?? config.reasoningEffort} onValueChange={(value) => update({ reasoningEffort: value as ReasoningEffort })}>
+                    <Select value={effort} onValueChange={(value) => update({ reasoningEffort: value as ReasoningEffort })}>
                         <SelectTrigger id="create-agent-reasoning-effort" className="h-8 w-28"><SelectValue /></SelectTrigger>
                         <SelectContent position="popper" align="end" side="top">
                             {efforts.map((value) => <SelectItem key={value} value={value}>{reasoningEffortLabel(value)}</SelectItem>)}
                         </SelectContent>
                     </Select>
                 </div>
+                <Input aria-label="自定义思考强度" key={effort} defaultValue={effort}
+                    onBlur={(event) => { const value = event.currentTarget.value.trim(); if (value && value !== effort) update({ reasoningEffort: value }); else event.currentTarget.value = effort; }}
+                    onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} />
                 <p className="text-[11px] leading-5 text-muted-foreground">选择具体层级后会请求模型的思考摘要；「自动」不强制发送 reasoning，兼容不支持该参数的网关。</p>
                 <label className="flex items-center justify-between gap-3 text-sm">
                     自动压缩

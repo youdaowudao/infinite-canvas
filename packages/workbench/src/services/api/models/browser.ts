@@ -10,7 +10,7 @@ import type { ModelAdapter, ModelRequestOptions } from "./types";
 import { observeModels } from "./observe";
 import { ModelExecutionError, modelErrorMessages, type ModelMediaInput } from "@infinite-canvas/shared/model-http";
 import { imageToDataUrl } from "@workbench/services/image-storage";
-import { readUseGoodAIVideoSpec } from "../usegoodai-video-references";
+import { cachedUseGoodAIVideoSpec } from "../usegoodai-video-references";
 import { validateUseGoodAIReferences } from "../usegoodai-reference-validation";
 import { uploadUseGoodAIReferences } from "../usegoodai-media";
 import { useWorkspaceConfigStore, workspaceConfigWrites } from "@workbench/stores/use-workspace-config-store";
@@ -135,8 +135,8 @@ export function createBrowserModels(): ModelAdapter {
                             }
                         } catch (error) { signal?.throwIfAborted(); throw toModelError(error); }
                         const referenceImages = sources.slice(0, images.length);
-                        const spec = await readUseGoodAIVideoSpec(run.call, signal);
-                        if (!spec) throw new ModelExecutionError("SCRIPT_REFERENCE_IMAGE_LIMIT", "主站未提供可核实的视频规格，请刷新模型目录。");
+                        // 复用当前目录规格，仅校验匹配组合明确的传输上限，不因缺少目录拒绝请求。
+                        const spec = cachedUseGoodAIVideoSpec(findModelGroup(useConfigStore.getState().config.channels, run.call.groupId)?.group.models.find((item) => item.name === run.call.model));
                         validateUseGoodAIReferences(spec, referenceImages, videos?.length ?? 0, audios?.length ?? 0, request.options);
                         const local = sources.flatMap((source, index) => index >= images.length && !isPublicMediaUrl(source) ? [{ source, index }] : []);
                         if (local.length) {

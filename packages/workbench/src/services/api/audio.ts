@@ -1,3 +1,4 @@
+import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import { audioMimeType } from "@infinite-canvas/model-runtime/media";
 import { channelWrites, resolveModelRequestConfig, type AiConfig } from "@workbench/stores/use-config-store";
 import { callScriptsReady } from "@workbench/stores/use-call-script-store";
@@ -6,6 +7,9 @@ import type { ModelRequestOptions } from "./models/types";
 
 export async function requestAudioGeneration(config: AiConfig, prompt: string, options?: ModelRequestOptions): Promise<Blob | string> {
     await Promise.all([callScriptsReady, channelWrites.flush()]);
+    if (config.audioSpeed && (!Number.isFinite(Number(config.audioSpeed)) || Number(config.audioSpeed) <= 0)) {
+        throw new ModelExecutionError("MODEL_PARAMETER_INVALID", "语速须为正数。");
+    }
     const requestConfig = resolveModelRequestConfig(config, config.model || config.audioModel);
     const result = await models.generateAudio({
         call: requestConfig, prompt,

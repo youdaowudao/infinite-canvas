@@ -14,7 +14,7 @@ import { toast } from "sonner";
 import { ModelIcon } from "@workbench/components/model-icon";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { network } from "@workbench/services/network/runtime";
-import { defaultCallScriptId, detectChannelModel, detectUseGoodAIModel } from "@workbench/lib/model-utils";
+import { defaultCallScriptId, detectChannelModel, detectUseGoodAIModel, normalizeUseGoodAIModel } from "@workbench/lib/model-utils";
 import { channels } from "@workbench/services/channels/runtime";
 import { channelWrites, createModelGroup, useConfigStore } from "@workbench/stores/use-config-store";
 import { listCallScripts, useCallScriptStore } from "@workbench/stores/use-call-script-store";
@@ -82,11 +82,12 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel }: {
         patchGroup({ models: group!.models.filter((model) => !names.has(model.name)) });
         setSelected((current) => new Set([...current].filter((name) => !names.has(name))));
     };
-    const addModels = (names: string[], videoModels?: ReadonlyMap<string, VideoRelaySpec>) => {
+    const addModels = (names: string[], videoModels?: ReadonlyMap<string, VideoRelaySpec>, catalogNames?: string[]) => {
         const current = useConfigStore.getState().config.channels.find((item) => item.id === channel.id)!;
         const active = current.groups.find((item) => item.id === groupId);
         if (!active) return;
-        const refreshed = active.models.map((model) => {
+        const refreshed = active.models.map((original) => {
+            const model = network.kind === "browser" && catalogNames?.includes(original.name) ? normalizeUseGoodAIModel(original) : original;
             if (!videoModels) return model;
             const { videoSpec: _previous, ...existing } = model;
             const spec = videoModels.get(model.name);
@@ -122,10 +123,10 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel }: {
             if (!models.length) {
                 toast.info("未获取到可用模型", workbenchMessageOptions.info);
             } else if (models.length > 5) {
-                if (videoModels) addModels([], videoModels);
+                if (videoModels || network.kind === "browser") addModels([], videoModels, models);
                 setFetched({ models, videoModels, trigger, signal: controller.signal });
             } else {
-                addModels(models, videoModels);
+                addModels(models, videoModels, models);
                 toast.success(`已拉取 ${models.length} 个模型`, workbenchMessageOptions.success);
             }
         } catch (error) {
@@ -232,7 +233,7 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel }: {
                     </div>
                 ) : <div className="py-8 text-center text-sm text-(--channel-secondary)">选择或新增 Key 分组，填写密钥并管理模型。</div>}
             </div>
-            {fetched && group ? <ModelSelectModal group={group} {...fetched} onConfirm={(names) => addModels(names, fetched.videoModels)} onClose={() => setFetched(null)} /> : null}
+            {fetched && group ? <ModelSelectModal group={group} {...fetched} onConfirm={(names) => addModels(names, fetched.videoModels, fetched.models)} onClose={() => setFetched(null)} /> : null}
             {callTarget ? <ModelCallSelectModal {...callTarget} onSelect={updateModel} onClose={() => setCallTarget(null)} /> : null}
         </div>
     );

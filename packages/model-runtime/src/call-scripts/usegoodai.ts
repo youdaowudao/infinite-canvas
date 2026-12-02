@@ -37,7 +37,7 @@ const data = {
     prompt,
     seconds: Number(options.seconds),
     resolution: options.resolution,
-    aspect_ratio: options.ratio,
+    ...(options.ratio && options.ratio !== "auto" ? { aspect_ratio: options.ratio } : {}),
 };
 if (options.mode === "frames" && references.length) {
     data.first_frame = references[0];

@@ -3,7 +3,7 @@ import { modelAssetUrl, type ModelAsset, ModelExecutionError, isTemporaryVideoQu
 import { DEFAULT_VIDEO_POLL_MS, modelTimingMs } from "@infinite-canvas/shared/model-execution";
 import { modelConnectionFingerprint } from "@infinite-canvas/shared/channels";
 
-import { clampVideoSeconds, computeVideoSize, inferVideoRatio } from "@workbench/lib/media-size";
+import { normalizeVideoSeconds, computeVideoSize, inferVideoRatio, parsePixelSize, parseAspectRatio, parseVideoResolution, isVideoResolution } from "@workbench/lib/media-size";
 import { readMediaBlob, uploadMediaFile, type UploadedFile } from "@workbench/services/file-storage";
 import { boolConfig, channelWrites, encodeGroupModel, findGroupModel, resolveModelRequestConfig, type AiConfig } from "@workbench/stores/use-config-store";
 import { callScriptsReady } from "@workbench/stores/use-call-script-store";
@@ -66,10 +66,20 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
     if (network.kind === "browser") {
         const item = findGroupModel(config, model)?.model;
         if (item && (requestConfig.scriptId === "usegoodai-video" || requestConfig.scriptId === defaultCallScriptId(item.name, "video"))) {
-            const spec = await readUseGoodAIVideoSpec(requestConfig, options?.signal);
+            let spec = item.videoSpec;
+            if (!spec) {
+                try { spec = await readUseGoodAIVideoSpec(requestConfig, options?.signal); }
+                catch (error) {
+                    if (requestConfig.scriptId !== "usegoodai-video" || !(error instanceof ModelExecutionError) || error.code !== "SCRIPT_REFERENCE_IMAGE_LIMIT") throw error;
+                }
+            }
             if (spec) requestConfig = resolveModelRequestConfig(config, model, "usegoodai-video");
-            else if (requestConfig.scriptId === "usegoodai-video") throw new ModelExecutionError("SCRIPT_REFERENCE_IMAGE_LIMIT", "主站未声明此模型的通用视频协议，请重新拉取模型目录。");
         }
+    }
+    const seconds = normalizeVideoSeconds(config.videoSeconds);
+    const duration = Number(seconds);
+    if (!Number.isFinite(duration) || duration <= 0 || (requestConfig.scriptId === "usegoodai-video" && !Number.isInteger(duration))) {
+        throw new ModelExecutionError("MODEL_PARAMETER_INVALID", requestConfig.scriptId === "usegoodai-video" ? "主站视频接口的秒数须为正整数。" : "视频时长须为正数。");
     }
     const ratio = inferVideoRatio(config.size);
     const result = await models.createVideoTask({
@@ -77,7 +87,7 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
         images: references.map((image) => ({ url: image.url || image.dataUrl, storageKey: image.storageKey })),
         videos: options?.videos?.map((video) => ({ url: video.url, storageKey: video.storageKey })),
         audios: options?.audios?.map((audio) => ({ url: audio.url, storageKey: audio.storageKey })),
-        options: { pollIntervalMs: modelTimingMs(Number(config.videoPollSeconds) * 1000, DEFAULT_VIDEO_POLL_MS), seconds: clampVideoSeconds(config.videoSeconds), size: normalizeVideoSize(config.size, config.vquality), resolution: normalizeVideoResolution(config.vquality), ratio: ratio === "auto" ? "16:9" : ratio, generateAudio: boolConfig(config.videoGenerateAudio, true), watermark: boolConfig(config.videoWatermark, false), mode: requestConfig.scriptId === "usegoodai-video" ? (config.videoMode === "frames" ? "frames" : "reference") : resolveVideoMode(config.videoMode, references.length) },
+        options: { pollIntervalMs: modelTimingMs(Number(config.videoPollSeconds) * 1000, DEFAULT_VIDEO_POLL_MS), seconds, size: normalizeVideoSize(config.size, config.vquality), resolution: normalizeVideoResolution(config.vquality), ratio: ratio === "auto" && requestConfig.scriptId !== "usegoodai-video" ? "16:9" : ratio, generateAudio: boolConfig(config.videoGenerateAudio, true), watermark: boolConfig(config.videoWatermark, false), mode: requestConfig.scriptId === "usegoodai-video" ? (config.videoMode === "frames" ? "frames" : "reference") : resolveVideoMode(config.videoMode, references.length) },
     }, options);
     const identity = { model: encodeGroupModel(requestConfig.groupId, requestConfig.model), scriptId: requestConfig.scriptId, script: requestConfig.script };
     return "id" in result ? { ...identity, id: result.id } : { ...identity, id: nanoid(), result: result.result };
@@ -125,17 +135,21 @@ function resolveVideoMode(mode: string | undefined, imageCount: number): "frames
 }
 
 function normalizeVideoSize(value: string, resolution?: string) {
-    if (value === "auto") return null;
-    if (/^\d+x\d+$/.test(value || "")) return value;
-    const ratio = inferVideoRatio(value || "16:9");
-    if (ratio === "auto") return null;
-    return computeVideoSize(resolution || "720", ratio);
+    if (!value || value === "auto") return null;
+    const pixels = parsePixelSize(value);
+    if (pixels) {
+        if (!Number.isSafeInteger(pixels.width) || !Number.isSafeInteger(pixels.height) || pixels.width <= 0 || pixels.height <= 0) {
+            throw new ModelExecutionError("MODEL_PARAMETER_INVALID", "视频宽高须为正整数。");
+        }
+        return value;
+    }
+    if (!parseAspectRatio(value)) throw new ModelExecutionError("MODEL_PARAMETER_INVALID", "视频比例须为正数，例如 16:9。");
+    return computeVideoSize(resolution || "720", value);
 }
 
 function normalizeVideoResolution(value: string) {
-    if (value === "low") return "480p";
-    if (value === "auto" || value === "high" || value === "medium") return "720p";
-    const resolution = value.replace(/p$/i, "") || "720";
+    const resolution = parseVideoResolution(value);
+    if (!isVideoResolution(resolution)) throw new ModelExecutionError("MODEL_PARAMETER_INVALID", "视频清晰度须为正整数档位。");
     return `${resolution}p`;
 }
 

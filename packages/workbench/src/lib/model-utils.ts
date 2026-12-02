@@ -1,4 +1,4 @@
-import type { VideoRelaySpec } from "@infinite-canvas/shared/channels";
+import type { ChannelModel, VideoRelaySpec } from "@infinite-canvas/shared/channels";
 import type { ModelCapability } from "@infinite-canvas/shared/models";
 
 const VIDEO_KEYWORDS = ["video", "sora", "veo", "kling", "hailuo", "seedance", "vidu", "runway", "luma", "pixverse", "gemini-omni", "即梦", "可灵", "海螺"];
@@ -36,9 +36,15 @@ export function detectChannelModel(name: string) {
     return { name, capability, scriptId: defaultCallScriptId(name, capability) };
 }
 
+/** Muse 语音原预选为聊天音频，主站实际走 Speech；保留用户其他脚本选择。 */
+export function normalizeUseGoodAIModel(model: ChannelModel): ChannelModel {
+    return model.name === "muse-tts" && model.capability === "audio" && (!model.scriptId || model.scriptId === "openai-chat-audio")
+        ? { ...model, scriptId: "openai-audio" } : model;
+}
+
 /** 仅将目录明确声明的通用视频模型匹配至主站 JSON 协议。 */
 export function detectUseGoodAIModel(name: string, videoModels?: ReadonlyMap<string, VideoRelaySpec>) {
-    const model = detectChannelModel(name);
+    const model = normalizeUseGoodAIModel(detectChannelModel(name));
     const videoSpec = videoModels?.get(name);
     return videoSpec
         ? { name, capability: "video" as const, scriptId: "usegoodai-video", ...(videoSpec ? { videoSpec } : {}) } : model;

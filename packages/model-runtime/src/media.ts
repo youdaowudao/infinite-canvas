@@ -8,7 +8,10 @@ export function audioMimeType(format: string) {
     if (format === "aac") return "audio/aac";
     if (format === "flac") return "audio/flac";
     if (format === "pcm") return "audio/pcm";
-    return "audio/mpeg";
+    if (format === "m4a") return "audio/mp4";
+    if (format === "ogg") return "audio/ogg";
+    if (format === "webm") return "audio/webm";
+    return format === "mp3" || !format ? "audio/mpeg" : "application/octet-stream";
 }
 
 export function videoPluginResult(result: unknown): VideoScriptResult {
