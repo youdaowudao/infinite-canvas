@@ -5,7 +5,7 @@ import {
     isUseGoodAIManagedId, USEGOODAI_API_URL, USEGOODAI_DEFAULT_IMAGE_MODEL,
     useGoodAIAccountId, useGoodAIChannelId, type UseGoodAIPurpose,
 } from "@workbench/constant/usegoodai";
-import { detectChannelModel } from "@workbench/lib/model-utils";
+import { detectUseGoodAIModel } from "@workbench/lib/model-utils";
 import { callScriptsReady } from "@workbench/stores/use-call-script-store";
 import { createModelChannel, decodeGroupModel, encodeGroupModel, getModelConfigIssue, showUseGoodAIChannels, useConfigStore } from "@workbench/stores/use-config-store";
 import { channels } from "./runtime";
@@ -194,12 +194,13 @@ export async function connectUseGoodAI(data: UseGoodAIConnect, guard: AccountGua
     let names: string[] = [];
     const validate = async (): Promise<UseGoodAIConnectionError | undefined> => {
         try {
-            names = await channels.listModels(channel, group, "openai", guard.signal);
+            let videoModels: ReadonlySet<string> | undefined;
+            names = await channels.listModels(channel, group, "openai", guard.signal, (models) => { videoModels = models; });
             const unique = [...new Set(names.filter((name) => typeof name === "string" && name.trim()))];
             if (data.purpose === "text" && !unique.includes(data.modelId)) return "NO_USABLE_MODELS";
             group.models = unique.map((name) => data.purpose === "text" && name === data.modelId
                 ? { name, capability: "text", scriptId: "openai-text" }
-                : detectChannelModel(name));
+                : detectUseGoodAIModel(name, videoModels));
         } catch (error) {
             if (!active()) return "CANCELLED";
             if (error instanceof ModelExecutionError &&

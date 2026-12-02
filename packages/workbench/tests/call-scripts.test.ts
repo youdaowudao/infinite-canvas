@@ -710,6 +710,25 @@ for (const video of videoFixtures) {
     });
 }
 
+const useGoodAIBody = { model: "test-model", prompt: "测试提示词", seconds: 6, resolution: "720p", aspect_ratio: "16:9" };
+const useGoodAIQuery = { method: "get", url: root + "/v1/videos/task-1", headers: bearer };
+fixtures.push({
+    id: "usegoodai-video",
+    cases: [
+        { name: "文生视频使用主站 JSON", steps: [{ method: "post", url: root + "/v1/videos", headers: bearer, data: useGoodAIBody, response: { id: "task-1" } }], result: { id: "task-1" } },
+        { name: "多素材参考保持图片 Base64 与音视频链接", input: { images: [imageUrl, "blob:image"], videos: [videoUrl], audios: [audioUrl] },
+            steps: [{ method: "post", url: root + "/v1/videos", headers: bearer, data: { ...useGoodAIBody, images: [imageUrl, imageData], videos: [videoUrl], audios: [audioUrl] }, response: { id: "task-1" } }], result: { id: "task-1" } },
+        { name: "首尾帧采用独立字段", input: { images: [imageUrl, lastImageUrl] },
+            steps: [{ method: "post", url: root + "/v1/videos", headers: bearer, data: { ...useGoodAIBody, first_frame: imageUrl, last_frame: lastImageUrl }, response: { id: "task-1" } }], result: { id: "task-1" } },
+        ...["queued", "in_progress"].map((status): Case => ({ name: status, input: { taskId: "task-1" }, steps: [{ ...useGoodAIQuery, response: { status } }], result: { status: "pending" } })),
+        { name: "完成后从主站下载原任务成片", input: { taskId: "task-1" }, steps: [
+            { ...useGoodAIQuery, response: { status: "completed" } },
+            { ...useGoodAIQuery, url: useGoodAIQuery.url + "/content", responseType: "blob", response: videoBlob },
+        ], result: { status: "completed", result: videoBlob } },
+        { name: "保留任务失败原因", input: { taskId: "task-1" }, steps: [{ ...useGoodAIQuery, response: { status: "failed", error: { message: "上游失败" } } }], result: { status: "failed", message: "上游失败" } },
+    ],
+});
+
 const wan = fixtures.find((fixture) => fixture.id === "wan-video")!;
 const wanModes = [
     {

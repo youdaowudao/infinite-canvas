@@ -35,6 +35,13 @@ export function detectChannelModel(name: string) {
     return { name, capability, scriptId: defaultCallScriptId(name, capability) };
 }
 
+/** 主站已声明视频转发协议时优先使用目录信息；旧目录的通用 Videos 默认也走本站 JSON。 */
+export function detectUseGoodAIModel(name: string, videoModels?: ReadonlySet<string>) {
+    const model = detectChannelModel(name);
+    return videoModels?.has(name) || model.scriptId === "openai-video"
+        ? { name, capability: "video" as const, scriptId: "usegoodai-video" } : model;
+}
+
 /**
  * 按模型名称识别品牌图标，未识别时由展示组件使用通用图标。
  */
