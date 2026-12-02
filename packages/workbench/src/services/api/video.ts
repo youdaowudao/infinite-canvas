@@ -1,5 +1,6 @@
 import { nanoid } from "nanoid";
-import { modelAssetUrl, type ModelAsset, ModelExecutionError } from "@infinite-canvas/shared/model-http";
+import { modelAssetUrl, type ModelAsset, ModelExecutionError, isTemporaryVideoQueryError } from "@infinite-canvas/shared/model-http";
+import { DEFAULT_VIDEO_POLL_MS, modelTimingMs } from "@infinite-canvas/shared/model-execution";
 import { modelConnectionFingerprint } from "@infinite-canvas/shared/channels";
 
 import { clampVideoSeconds, computeVideoSize, inferVideoRatio } from "@workbench/lib/media-size";
@@ -25,21 +26,26 @@ export function videoChannelFingerprint(config: AiConfig, model: string, token: 
 }
 
 export async function waitForVideoGenerationTask(config: AiConfig | (() => Promise<AiConfig>), task: VideoGenerationTask, options?: ModelRequestOptions): Promise<VideoGenerationResult> {
-    for (let attempt = 0; attempt < 120; attempt += 1) {
+    for (;;) {
         if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
         const current = typeof config === "function" ? await config() : config;
         options?.signal?.throwIfAborted();
-        const state = await pollVideoGenerationTask(current, task, options);
+        let state: VideoGenerationTaskState;
+        try { state = await pollVideoGenerationTask(current, task, options); }
+        catch (error) {
+            options?.signal?.throwIfAborted();
+            if (!isTemporaryVideoQueryError(error) || models.tasks) throw error;
+            await delay(modelTimingMs(Number(current.videoPollSeconds) * 1000, DEFAULT_VIDEO_POLL_MS), options?.signal);
+            continue;
+        }
         if (state.status === "completed") return state.result;
         if (state.status === "failed") {
             const error = new Error(state.error);
             error.name = "VideoTaskFailed";
             throw error;
         }
-        if (attempt === 119) break;
-        await delay(2500, options?.signal);
+        await delay(modelTimingMs(Number(current.videoPollSeconds) * 1000, DEFAULT_VIDEO_POLL_MS), options?.signal);
     }
-    throw new Error("视频生成超时，请稍后重试");
 }
 
 export function isVideoTaskFailed(error: unknown) {
@@ -60,7 +66,7 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
         images: references.map((image) => ({ url: image.url || image.dataUrl, storageKey: image.storageKey })),
         videos: options?.videos?.map((video) => ({ url: video.url, storageKey: video.storageKey })),
         audios: options?.audios?.map((audio) => ({ url: audio.url, storageKey: audio.storageKey })),
-        options: { seconds: clampVideoSeconds(config.videoSeconds), size: normalizeVideoSize(config.size, config.vquality), resolution: normalizeVideoResolution(config.vquality), ratio: ratio === "auto" ? "16:9" : ratio, generateAudio: boolConfig(config.videoGenerateAudio, true), watermark: boolConfig(config.videoWatermark, false), mode: resolveVideoMode(config.videoMode, references.length) },
+        options: { pollIntervalMs: modelTimingMs(Number(config.videoPollSeconds) * 1000, DEFAULT_VIDEO_POLL_MS), seconds: clampVideoSeconds(config.videoSeconds), size: normalizeVideoSize(config.size, config.vquality), resolution: normalizeVideoResolution(config.vquality), ratio: ratio === "auto" ? "16:9" : ratio, generateAudio: boolConfig(config.videoGenerateAudio, true), watermark: boolConfig(config.videoWatermark, false), mode: resolveVideoMode(config.videoMode, references.length) },
     }, options);
     const identity = { model: encodeGroupModel(requestConfig.groupId, requestConfig.model), scriptId: requestConfig.scriptId, script: requestConfig.script };
     return "id" in result ? { ...identity, id: result.id } : { ...identity, id: nanoid(), result: result.result };
@@ -128,14 +134,14 @@ function delay(ms: number, signal?: AbortSignal) {
             reject(new DOMException("Aborted", "AbortError"));
             return;
         }
-        const timer = setTimeout(resolve, ms);
-        signal?.addEventListener(
-            "abort",
-            () => {
-                clearTimeout(timer);
-                reject(new DOMException("Aborted", "AbortError"));
-            },
-            { once: true },
-        );
+        const abort = () => {
+            clearTimeout(timer);
+            reject(new DOMException("Aborted", "AbortError"));
+        };
+        const timer = setTimeout(() => {
+            signal?.removeEventListener("abort", abort);
+            resolve();
+        }, ms);
+        signal?.addEventListener("abort", abort, { once: true });
     });
 }

@@ -1,11 +1,12 @@
 import axios, { type AxiosRequestConfig, type AxiosResponse } from "axios";
 import { createParser } from "eventsource-parser";
 import type { ModelCapability } from "@infinite-canvas/shared/models";
+import { DEFAULT_IMAGE_WAIT_MS, modelTimingMs } from "@infinite-canvas/shared/model-execution";
 import type { ModelExecutionConfig } from "@infinite-canvas/shared/model-execution";
 import type { ModelCallUpstream } from "@infinite-canvas/shared/model-calls";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 
-type RequestOptions = { signal?: AbortSignal; onUpstream?: (entry: ModelCallUpstream) => void };
+type RequestOptions = { timeout?: number; signal?: AbortSignal; onUpstream?: (entry: ModelCallUpstream) => void };
 
 export type PluginHttpOptions = {
     headers?: Record<string, string>;
@@ -130,6 +131,7 @@ function createPluginHttp(config: ModelExecutionConfig, host: ScriptHost, option
             headers: pluginHeaders({ Authorization: `Bearer ${config.apiKey}`, ...opts?.headers }, method === "post" && !isForm && body !== undefined),
             responseType: opts?.responseType === "blob" ? "arraybuffer" : opts?.responseType || "json",
             signal: options?.signal,
+            timeout: options?.timeout,
         }, options?.onUpstream);
         if (response.data?.error) throw new axios.AxiosError("Model request failed", undefined, response.config, response.request, response);
         return opts?.responseType === "blob" && !(response.data instanceof Blob) ? new Blob([response.data], { type: response.headers["content-type"] as string }) : response.data;
@@ -145,7 +147,7 @@ function createPluginHttp(config: ModelExecutionConfig, host: ScriptHost, option
 function createPluginRequest(config: ModelExecutionConfig, host: ScriptHost, options?: RequestOptions) {
     return async (requestConfig: AxiosRequestConfig & { url: string }) => {
         const url = /^https?:/i.test(requestConfig.url) ? requestConfig.url : config.baseUrl.replace(/\/+$/, "") + "/" + requestConfig.url.replace(/^\//, "");
-        const response = await traceRequest({ ...requestConfig, responseType: requestConfig.responseType === "blob" ? "arraybuffer" : requestConfig.responseType, url: host.mapUrl(url), signal: options?.signal }, options?.onUpstream);
+        const response = await traceRequest({ timeout: options?.timeout, ...requestConfig, responseType: requestConfig.responseType === "blob" ? "arraybuffer" : requestConfig.responseType, url: host.mapUrl(url), signal: options?.signal }, options?.onUpstream);
         if (response.data?.error) throw new axios.AxiosError("Model request failed", undefined, response.config, response.request, response);
         return requestConfig.responseType === "blob" && !(response.data instanceof Blob) ? new Blob([response.data], { type: response.headers["content-type"] as string }) : response.data;
     };
@@ -230,6 +232,7 @@ export async function runScript<T = unknown>(args: ScriptArgs, host: ScriptHost)
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     const main = new Function(`"use strict";\n${args.script}\nreturn typeof main === "function" ? main : undefined;`)();
     if (typeof main !== "function") throw new Error("SCRIPT_ENTRY_REQUIRED");
+    const requestOptions = { signal, onUpstream: args.onUpstream, timeout: args.capability === "image" ? modelTimingMs(args.options?.timeoutMs, DEFAULT_IMAGE_WAIT_MS) : undefined };
     return await main({
         capability: args.capability,
         model: config.model,
@@ -247,8 +250,8 @@ export async function runScript<T = unknown>(args: ScriptArgs, host: ScriptHost)
         taskId: args.taskId,
         signal,
         utils: {
-            http: createPluginHttp(config, host, { signal, onUpstream: args.onUpstream }),
-            request: createPluginRequest(config, host, { signal, onUpstream: args.onUpstream }),
+            http: createPluginHttp(config, host, requestOptions),
+            request: createPluginRequest(config, host, requestOptions),
             stream: (options: ScriptStreamOptions, onEvent: (event: Record<string, unknown>) => void) => streamModelEvents(config, host, options, onEvent, { signal, onUpstream: args.onUpstream }),
             onDelta: args.onDelta,
             runTextAgent: host.runTextAgent,

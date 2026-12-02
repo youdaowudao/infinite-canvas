@@ -1,3 +1,4 @@
+import { DEFAULT_VIDEO_POLL_MS, modelTimingMs } from "@infinite-canvas/shared/model-execution";
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { executeModel as runModel, type SavedCallScripts } from "@infinite-canvas/model-runtime/execute";
@@ -10,7 +11,7 @@ import type { ModelCallUpstream } from "@infinite-canvas/shared/model-calls";
 import type { FsStorage } from "../storage/fs-storage.js";
 import { findChannelGroup } from "./channels.js";
 
-export type RemoteVideo = { upstreamId: string; channelFingerprint: string; call: LocalModelRequest["call"] };
+export type RemoteVideo = { pollIntervalMs?: number; upstreamId: string; channelFingerprint: string; call: LocalModelRequest["call"] };
 type TaskOptions = { taskId?: string; remote?: RemoteVideo; onUpstream?: (entry: ModelCallUpstream) => void };
 
 export async function executeModel(storage: FsStorage, request: LocalModelRequest, signal: AbortSignal, onText: (text: string) => void, { taskId, remote, onUpstream }: TaskOptions = {}): Promise<ModelAsset | ModelAsset[] | string | RemoteVideo | { pending: true }> {
@@ -103,7 +104,7 @@ export async function executeModel(storage: FsStorage, request: LocalModelReques
         return file;
     }
     const video = await runModel({ ...generation, action: "video" }, host);
-    if ("id" in video) return { upstreamId: video.id, channelFingerprint: await modelConnectionFingerprint(taskId!, channel, group), call: request.call } satisfies RemoteVideo;
+    if ("id" in video) return { pollIntervalMs: modelTimingMs(request.options?.pollIntervalMs, DEFAULT_VIDEO_POLL_MS), upstreamId: video.id, channelFingerprint: await modelConnectionFingerprint(taskId!, channel, group), call: request.call } satisfies RemoteVideo;
     const [file] = await saveMedia([video.result.blob || video.result.url!], "media", "video");
     return file;
 }

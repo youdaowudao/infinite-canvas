@@ -61,11 +61,19 @@ export type AiTextMessage = {
  */
 export type ModelTextEvent = { type: "text"; text: string };
 
+export const DEFAULT_IMAGE_WAIT_MS = 20 * 60_000;
+export const DEFAULT_VIDEO_POLL_MS = 30_000;
+
+/** 只接受能被浏览器和 Node 定时器准确表达的正整数毫秒。 */
+export function modelTimingMs(value: unknown, fallback: number): number {
+    return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 2_147_483_647 ? value : fallback;
+}
+
 export type ImageModelRequest = {
     call: ModelCall;
     prompt: string;
     images: ModelMediaInput[];
-    options: { size?: string; ratio?: string; resolution?: string; quality?: string; count: number; background?: string };
+    options: { size?: string; ratio?: string; resolution?: string; quality?: string; count: number; background?: string; timeoutMs?: number };
 };
 
 export type TextModelRequest = { call: ModelCall; messages: AiTextMessage[] };
@@ -82,7 +90,7 @@ export type VideoModelRequest = {
     images: ModelMediaInput[];
     videos?: ModelMediaInput[];
     audios?: ModelMediaInput[];
-    options: { seconds: string; size: string | null; resolution: string; ratio: string; generateAudio: boolean; watermark: boolean; mode: "frames" | "reference" };
+    options: { seconds: string; size: string | null; resolution: string; ratio: string; generateAudio: boolean; watermark: boolean; mode: "frames" | "reference"; pollIntervalMs?: number };
 };
 
 export type VideoTaskQuery = { call: ModelCall; taskId: string };

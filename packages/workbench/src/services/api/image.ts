@@ -4,6 +4,7 @@ import { channelWrites, resolveModelRequestConfig, type AiConfig } from "@workbe
 import { callScriptsReady } from "@workbench/stores/use-call-script-store";
 import { models } from "./models/runtime";
 import type { ModelRequestOptions } from "./models/types";
+import { DEFAULT_IMAGE_WAIT_MS, modelTimingMs } from "@infinite-canvas/shared/model-execution";
 import type { AiTextMessage } from "@infinite-canvas/shared/model-execution";
 import { buildImageReferencePromptText } from "@workbench/lib/image-reference-prompt";
 import { imageSizePresets } from "@workbench/lib/media-size";
@@ -74,6 +75,7 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
         prompt: config.systemPrompt ? `${config.systemPrompt}\n\n${prompt}` : prompt,
         images: references.map((image) => ({ url: image.url || image.dataUrl, storageKey: image.storageKey })),
         options: {
+            timeoutMs: modelTimingMs(Number(config.imageWaitMinutes) * 60_000, DEFAULT_IMAGE_WAIT_MS),
             size: resolveRequestSize(config.size),
             ratio,
             resolution,

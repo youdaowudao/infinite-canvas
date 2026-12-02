@@ -65,7 +65,6 @@ if (images.length) {
         url: utils.http.url("/images/edits"),
         headers: { Authorization: "Bearer " + apiKey },
         data: form,
-        timeout: 600000,
     });
 } else {
     data = await utils.request({
@@ -73,7 +72,6 @@ if (images.length) {
         url: utils.http.url("/images/generations"),
         headers: { Authorization: "Bearer " + apiKey },
         data: fields,
-        timeout: 600000,
     });
 }
 if (data.error || (data.code !== undefined && data.code !== 0)) {
@@ -369,7 +367,6 @@ const results = await Promise.all(
             method: "post",
             url: utils.http.url("/chat/completions"),
             headers: { Authorization: "Bearer " + apiKey },
-            timeout: 600000,
             data: {
                 model,
                 messages: [
@@ -459,7 +456,6 @@ const results = await Promise.all(
             method: "post",
             url: utils.http.url("/responses"),
             headers: { Authorization: "Bearer " + apiKey },
-            timeout: 600000,
             data: {
                 model,
                 input: [

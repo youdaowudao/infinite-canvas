@@ -51,7 +51,6 @@ const results = await Promise.all(
                 encodeURIComponent(model.replace(/^models\//, "")) +
                 ":generateContent",
             headers: { "x-goog-api-key": apiKey },
-            timeout: 600000,
             data: {
                 contents: [
                     {

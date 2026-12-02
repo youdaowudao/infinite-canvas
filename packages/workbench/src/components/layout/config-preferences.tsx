@@ -4,6 +4,7 @@ import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { Textarea } from "@infinite-canvas/plugin-sdk/ui/textarea";
 import { cn } from "@infinite-canvas/plugin-sdk/ui/utils";
 import { useId, useState } from "react";
+import { DEFAULT_IMAGE_WAIT_MS, DEFAULT_VIDEO_POLL_MS, modelTimingMs } from "@infinite-canvas/shared/model-execution";
 import type { ModelCapability } from "@infinite-canvas/shared/models";
 import { ModelPicker } from "@workbench/components/model-picker";
 import { generationOptionCatalog, normalizeGenerationOptions, type GenerationOptionCategory } from "@workbench/lib/generation-options";
@@ -69,6 +70,22 @@ export function ConfigPreferences() {
                     onAdd={(value, label) => addOption(category, value, label)}
                     onRestore={() => updateOptions(category, options[category].map((option) => ({ ...option, enabled: true })))}
                 />)}
+            </div>
+        </section>
+        <section aria-labelledby={`${sectionId}-waiting`} className="settings-network generation-workspace-controls mb-6">
+            <h3 id={`${sectionId}-waiting`} className="mb-2 text-sm font-semibold">生成等待</h3>
+            <div className="grid gap-4 md:grid-cols-2">
+                {([
+                    { key: "imageWaitMinutes", label: "生图请求等待时间（分钟）", unit: 60_000, fallback: DEFAULT_IMAGE_WAIT_MS, hint: "只影响新发起的同步生图请求；超时不会自动重新生成。" },
+                    { key: "videoPollSeconds", label: "视频状态查询间隔（秒）", unit: 1000, fallback: DEFAULT_VIDEO_POLL_MS, hint: "视频任务仍在生成时继续查询，不再限制查询次数。" },
+                ] as const).map(({ key, label, unit, fallback, hint }) => <div key={key} className="min-w-0">
+                    <label htmlFor={`${sectionId}-${key}`} className="mb-2 block w-fit text-sm">{label}</label>
+                    <Input id={`${sectionId}-${key}`} className="settings-network-field" type="number" min={1} step={1}
+                        aria-describedby={`${sectionId}-${key}-help`} value={config[key] ?? String(fallback / unit)}
+                        onChange={(event) => updateConfig(key, event.target.value)}
+                        onBlur={(event) => updateConfig(key, String(modelTimingMs(Number(event.target.value) * unit, fallback) / unit))} />
+                    <p id={`${sectionId}-${key}-help`} className="mt-1 text-sm leading-[22px] text-(--channel-tertiary)">{hint}</p>
+                </div>)}
             </div>
         </section>
         <section aria-labelledby={`${sectionId}-generation`} className={`${styles.channels} generation-preferences settings-network generation-workspace-controls`}>

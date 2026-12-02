@@ -38,7 +38,7 @@ description: 内置调用脚本覆盖的协议、渠道填写方式与限制
 
 Chat Completions 生图用于支持聊天生图的兼容服务，发送 `messages` 和 `modalities: ["text", "image"]`。比例、分辨率通过 `image_config.aspect_ratio`、`image_config.image_size` 传递；这是服务扩展字段，具体支持范围以渠道为准。若渠道文档使用其他字段，可直接编辑脚本。结果支持 `message.images`、`message.content` 中的 `image_url`，以及正文中的 Markdown 图片链接；只返回普通文字不算生图成功。该脚本不发送 Images 专用的像素尺寸、质量和透明背景字段。
 
-Responses 生图使用配置的主模型调用 `image_generation`，需选支持该工具的主模型；不会根据名称自动替换模型。参考图片放入 `input_image`，尺寸、质量、透明背景放入图片工具，输出为 PNG。工具使用服务默认的生图模型，可在脚本的 `tool` 对象中明确设置 `model`。Chat Completions 与 Responses 两个生图脚本都按生成数量发起请求，沿用现有生图请求的 10 分钟超时；参考图保留公开链接和 data URL，浏览器临时图片才转换为 Base64。Responses 的工具参数依据 [OpenAI 图片工具文档](https://developers.openai.com/api/docs/guides/tools-image-generation)。
+Responses 生图使用配置的主模型调用 `image_generation`，需选支持该工具的主模型；不会根据名称自动替换模型。参考图片放入 `input_image`，尺寸、质量、透明背景放入图片工具，输出为 PNG。工具使用服务默认的生图模型，可在脚本的 `tool` 对象中明确设置 `model`。Chat Completions 与 Responses 两个生图脚本都按生成数量发起请求，使用「偏好设置 → 生成等待」中的生图请求等待时间（默认 20 分钟）；参考图保留公开链接和 data URL，浏览器临时图片才转换为 Base64。Responses 的工具参数依据 [OpenAI 图片工具文档](https://developers.openai.com/api/docs/guides/tools-image-generation)。
 
 Chat Completions 与 Messages 两个文本脚本都支持流式正文、多轮对话、系统提示词和图片输入，也能读取完整 JSON 响应。Chat Completions 在思考程度为「自动」时不发送 `reasoning_effort`，其他选择按原值传入。Anthropic 将系统消息移到 `system`，使用 `x-api-key`、`anthropic-version: 2023-06-01` 以及浏览器直连所需请求头；输出上限固定为已确认的 `max_tokens: 16384`，思考模式使用服务默认值。达到输出上限或流式连接提前结束时提示「文本尚未生成完整」，不自动续写；不展示思考内容；服务失败时保留其错误说明。格式依据 [OpenAI Chat Completions 文档](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)、[Anthropic Messages 文档](https://platform.claude.com/docs/en/api/messages/create)及[流式事件文档](https://platform.claude.com/docs/en/build-with-claude/streaming)。
 

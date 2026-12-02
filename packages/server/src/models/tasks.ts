@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { ModelExecutionError, type LocalModelRequest, type ModelTaskTarget, type ModelTask, type ModelErrorCode } from "@infinite-canvas/shared/model-http";
+import { DEFAULT_VIDEO_POLL_MS, modelTimingMs } from "@infinite-canvas/shared/model-execution";
+import { isTemporaryVideoQueryError, ModelExecutionError, type LocalModelRequest, type ModelTaskTarget, type ModelTask, type ModelErrorCode } from "@infinite-canvas/shared/model-http";
 import type { ModelCallUpstream } from "@infinite-canvas/shared/model-calls";
 import type { FsStorage } from "../storage/fs-storage.js";
 import { logger } from "../utils/logger.js";
@@ -110,16 +111,20 @@ export class ModelTasks {
                     }
                 }
                 const remote = record.remote!;
-                for (let attempt = 0; attempt < 120; attempt++) {
+                for (;;) {
                     signal.throwIfAborted();
-                    const result = await executeModel(this.storage, { action: "video-query", call: remote.call }, signal, onText, { taskId, remote });
-                    if (typeof result === "object" && "collection" in result) {
-                        await save({ status: "completed", result });
-                        return;
+                    try {
+                        const result = await executeModel(this.storage, { action: "video-query", call: remote.call }, signal, onText, { taskId, remote });
+                        if (typeof result === "object" && "collection" in result) {
+                            await save({ status: "completed", result });
+                            return;
+                        }
+                    } catch (error) {
+                        signal.throwIfAborted();
+                        if (!isTemporaryVideoQueryError(error)) throw error;
                     }
-                    if (attempt < 119) await delay(2500, undefined, { signal });
+                    await delay(modelTimingMs(remote.pollIntervalMs, DEFAULT_VIDEO_POLL_MS), undefined, { signal });
                 }
-                await save({ status: "paused", code: "MODEL_TASK_PAUSED" });
             } catch (error) {
                 await pendingWrite.catch(() => {});
                 if (signal.aborted) {

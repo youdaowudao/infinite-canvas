@@ -52,6 +52,10 @@ export class ModelExecutionError extends Error {
     constructor(public code: ModelErrorCode, public detail?: string) { super(detail ?? modelErrorMessages[code]); }
 }
 
+export function isTemporaryVideoQueryError(error: unknown) {
+    return error instanceof ModelExecutionError && ["MODEL_NETWORK", "MODEL_TIMEOUT", "MODEL_BAD_GATEWAY", "MODEL_BUSY"].includes(error.code);
+}
+
 export type ModelMediaInput = { url?: string; storageKey?: string };
 export const modelResourceSchema = z.object({ collection: z.enum(["images", "media"]), key: z.string() });
 export type ModelResource = z.infer<typeof modelResourceSchema>;
