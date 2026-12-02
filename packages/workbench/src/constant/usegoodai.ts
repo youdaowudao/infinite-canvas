@@ -1,9 +1,16 @@
 export const USEGOODAI_HOME_URL = "https://www.usegoodai.com/";
 export const USEGOODAI_API_URL = "https://api.usegoodai.com";
+export const USEGOODAI_CANVAS_ORIGIN = "https://canvas.usegoodai.com";
 export const USEGOODAI_CANVAS_NAME = "UseGoodAI 无限画布";
 export const USEGOODAI_LOGO = "/usegoodai-logo.png";
 export const USEGOODAI_DEFAULT_IMAGE_MODEL = "gpt-image-2.6-sunburst";
 const MANAGED_PREFIX = "usegoodai-managed:";
+
+export type UseGoodAIPurpose = "image" | "text";
+
+export function useGoodAIAccountId(id: string) {
+    return /^usegoodai-managed:([1-9][0-9]*):[1-9][0-9]*$/.exec(id)?.[1];
+}
 
 export function useGoodAIChannelId(accountId: string, groupId: string) {
     return `${MANAGED_PREFIX}${accountId}:${groupId}`;

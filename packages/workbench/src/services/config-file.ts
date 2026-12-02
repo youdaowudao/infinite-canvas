@@ -5,7 +5,7 @@ import saveAs from "file-saver";
 
 import { callScriptsSaved, updateCallScripts, useCallScriptStore } from "@workbench/stores/use-call-script-store";
 import type { CallScript } from "@infinite-canvas/shared/models";
-import { updateChannels, channelWrites, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
+import { updateChannels, channelWrites, decodeGroupModel, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
 import { workspaceConfigWrites, saveWorkspaceConfig } from "@workbench/stores/use-workspace-config-store";
 import { usePromptSourceStore, type PromptSourceSchedule } from "@workbench/stores/use-prompt-source-store";
 import type { PromptSource } from "@workbench/services/api/prompt-source-presets";
@@ -50,16 +50,38 @@ export async function importAppConfig(file: File) {
     const workspace = workspaceConfigSchema.safeParse({ syncConnections: data.syncConnections, objectStorage: data.objectStorage });
     if (!workspace.success) throw new Error("配置文件格式不正确");
     const config = data.config;
-    await Promise.all([channelWrites.flush(), workspaceConfigWrites.flush()]);
+    await Promise.all([channelWrites.saving ? channelWrites.flush() : undefined, workspaceConfigWrites.flush()]);
     const { scripts, removedBuiltinIds } = data.callScripts;
-    await updateCallScripts(() => ({ scripts, removedBuiltinIds }));
-    const currentGroups = useConfigStore.getState().config.channels.flatMap((channel) => channel.groups);
-    void updateChannels(config.channels.map((channel) => ({ ...channel, groups: channel.groups.map((group) => {
-        const current = currentGroups.find((item) => item.id === group.id);
-        return { ...group, hasApiKey: Boolean(group.apiKey || (group.hasApiKey && (current?.apiKey || current?.hasApiKey))) };
-    }) })));
-    await channelWrites.flush();
+    const restoreScripts = () => updateCallScripts((current) => ({ ...current, scripts, removedBuiltinIds }));
+    const isWeb = network.kind === "browser";
+    if (isWeb) {
+        await updateChannels(config.channels, { waitForSave: true });
+        await restoreScripts();
+    } else {
+        await restoreScripts();
+        const currentGroups = useConfigStore.getState().config.channels.flatMap((channel) => channel.groups);
+        void updateChannels(config.channels.map((channel) => ({ ...channel, groups: channel.groups.map((group) => {
+            const current = currentGroups.find((item) => item.id === group.id);
+            return { ...group, hasApiKey: Boolean(group.apiKey || (group.hasApiKey && (current?.apiKey || current?.hasApiKey))) };
+        }) })));
+        await channelWrites.flush();
+    }
     await saveWorkspaceConfig(workspace.data);
-    useConfigStore.setState({ config: { ...config, channels: useConfigStore.getState().config.channels } });
+    useConfigStore.setState(({ config: current, activeTextPreferenceRevision }) => {
+        const next = { ...config, channels: current.channels };
+        if (isWeb) {
+            next.baseUrl = current.baseUrl;
+            next.apiKey = "";
+            next.models = current.models;
+            for (const key of ["model", "imageModel", "videoModel", "textModel", "audioModel"] as const) {
+                const currentGroup = decodeGroupModel(current[key])?.groupId ?? "";
+                const importedGroup = decodeGroupModel(next[key])?.groupId ?? "";
+                if (isUseGoodAIManagedId(currentGroup) || isUseGoodAIManagedId(importedGroup)) next[key] = current[key];
+            }
+        }
+        return { config: next, ...(isWeb && next.textModel !== current.textModel ? {
+            textModelPreference: next.textModel, textModelPreferenceRevision: activeTextPreferenceRevision,
+        } : {}) };
+    });
     usePromptSourceStore.getState().saveConfig(data.promptSources);
 }

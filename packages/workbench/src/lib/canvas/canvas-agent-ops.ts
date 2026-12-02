@@ -9,6 +9,8 @@ import { canvasApply, nodeGenerate } from "@infinite-canvas/plugin-sdk/builtin";
 import { PluginError } from "@infinite-canvas/shared/plugins";
 import { executeCommand } from "@workbench/lib/plugins/commands";
 import { workspaceBinding } from "@workbench/lib/plugins/registry";
+import { getUseGoodAIAccountSignal } from "@workbench/services/channels/usegoodai";
+import { network } from "@workbench/services/network/runtime";
 import type { CanvasSession } from "./canvas-session";
 
 export type CanvasAgentSnapshot = {
@@ -80,19 +82,27 @@ export function prepareCanvasAgentOps(snapshot: CanvasAgentSnapshot, ops: Canvas
     return { snapshot: { ...snapshot, ...graph, selectedNodeIds, viewport }, documentOps, generations };
 }
 
-export async function executeCanvasAgentOps(session: CanvasSession, title: string, ops: CanvasAgentOp[]) {
+export async function executeCanvasAgentOps(session: CanvasSession, title: string, ops: CanvasAgentOp[], operationSignal?: AbortSignal) {
     session.signal.throwIfAborted();
+    operationSignal?.throwIfAborted();
     const before = session.getSnapshot();
     const prepared = prepareCanvasAgentOps({ projectId: session.projectId, title, nodes: before.nodes, connections: before.connections, selectedNodeIds: before.selection.nodeIds, viewport: before.viewport }, ops);
     const scope = Object.freeze({ ...workspaceBinding, kind: "project" as const, projectId: session.projectId, signal: session.signal });
     const controller = new AbortController();
-    const signal = AbortSignal.any([session.signal, controller.signal]);
+    const accountSignal = operationSignal && network.kind === "browser" ? getUseGoodAIAccountSignal() : undefined;
+    const generationSignal = AbortSignal.any([session.signal, controller.signal, ...(accountSignal ? [accountSignal] : [])]);
+    const signal = operationSignal ? AbortSignal.any([generationSignal, operationSignal]) : generationSignal;
     const unsubscribe = session.on("document.committed", (event) => { if (event.operation !== "transact") controller.abort(new PluginError("PLUGIN_INACTIVE")); });
     try {
         await executeCommand(canvasApply, { ops: prepared.documentOps, selection: { nodeIds: prepared.snapshot.selectedNodeIds, connectionId: null }, viewport: prepared.snapshot.viewport }, { scope, session, signal, source: { kind: "agent" } });
         await session.flush();
         signal.throwIfAborted();
-        for (const operation of prepared.generations) void executeCommand(nodeGenerate, operation, { scope, session, signal, source: { kind: "agent" } }).catch((error) => console.error("[canvas] generation command", error));
+        for (const operation of prepared.generations) {
+            signal.throwIfAborted();
+            // 已派发的生成随项目和账号结束，停止对话只取消尚未派发的工具。
+            void executeCommand(nodeGenerate, operation, { scope, session, signal: generationSignal, source: { kind: "agent" } })
+                .catch((error) => { if (!generationSignal.aborted) console.error("[canvas] generation command", error); });
+        }
         const current = session.getSnapshot();
         return { projectId: session.projectId, title, nodes: current.nodes, connections: current.connections, selectedNodeIds: current.selection.nodeIds, viewport: current.viewport };
     } finally { unsubscribe(); }

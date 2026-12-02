@@ -16,8 +16,8 @@ export function useAgentBridge({ session, title, setContextMenu }: AgentBridgePa
     const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
     const setAgentCanvasContext = useAgentStore((state) => state.setCanvasContext);
     const agentSnapshot = useMemo<CanvasAgentSnapshot>(() => ({ projectId: session.projectId, title, nodes: snapshot.nodes, connections: snapshot.connections, selectedNodeIds: snapshot.selection.nodeIds, viewport: snapshot.viewport }), [session, snapshot, title]);
-    const applyAgentOps = useCallback(async (ops: CanvasAgentOp[] = []) => {
-        const snapshot = await executeCanvasAgentOps(session, title, ops);
+    const applyAgentOps = useCallback(async (ops: CanvasAgentOp[] = [], signal?: AbortSignal) => {
+        const snapshot = await executeCanvasAgentOps(session, title, ops, signal);
         session.signal.throwIfAborted();
         setContextMenu(null);
         return snapshot;

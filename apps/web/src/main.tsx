@@ -28,14 +28,19 @@ void startBrowser(async () => {
             import("@workbench/services/channels/usegoodai"),
         ]),
     ]);
-    const connectionUnavailable = receiver.status === "rejected" || operations.status === "rejected";
-    if (connectionUnavailable && (window.parent !== window || window.opener)) {
-        const { showUseGoodAIChannel } = await import("@workbench/stores/use-config-store");
-        showUseGoodAIChannel();
-    }
+    let connectionUnavailable = receiver.status === "rejected" || operations.status === "rejected";
     if (receiver.status === "fulfilled") {
-        receiver.value.startUseGoodAIConnection(operations.status === "fulfilled" ? operations.value : undefined);
-        connectionListening = true;
+        try {
+            await receiver.value.startUseGoodAIConnection(operations.status === "fulfilled" ? operations.value : undefined);
+            connectionListening = true;
+        } catch {
+            connectionUnavailable = true;
+            await receiver.value.startUseGoodAIConnection().catch(() => undefined);
+        }
+    }
+    if (connectionUnavailable && (window.parent !== window || window.opener)) {
+        const { showUseGoodAIChannels } = await import("@workbench/stores/use-config-store");
+        showUseGoodAIChannels();
     }
     mountWeb(incomplete, connectionUnavailable);
 }).catch((error) => {
@@ -46,8 +51,7 @@ void startBrowser(async () => {
         showStartupStatus("暂时无法打开画布。请确认页面资源和浏览器本地存储可用，然后重试。", "重试");
     }
     if (!connectionListening) {
-        void import("./lib/usegoodai-connection").then(({ startUseGoodAIConnection }) => {
-            startUseGoodAIConnection();
-        }).catch(() => undefined);
+        void import("./lib/usegoodai-connection").then(({ startUseGoodAIConnection }) =>
+            startUseGoodAIConnection()).catch(() => undefined);
     }
 });

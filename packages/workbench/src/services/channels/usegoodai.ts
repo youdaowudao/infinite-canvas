@@ -1,128 +1,205 @@
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import type { ModelChannel } from "@infinite-canvas/shared/channels";
-import type { ModelExecutionConfig } from "@infinite-canvas/shared/model-execution";
-import { isUseGoodAIManagedId, USEGOODAI_API_URL, useGoodAIChannelId } from "@workbench/constant/usegoodai";
+import type { ModelExecutionConfig, TextAgentProtocol } from "@infinite-canvas/shared/model-execution";
+import {
+    isUseGoodAIManagedId, USEGOODAI_API_URL, USEGOODAI_DEFAULT_IMAGE_MODEL,
+    useGoodAIAccountId, useGoodAIChannelId, type UseGoodAIPurpose,
+} from "@workbench/constant/usegoodai";
 import { detectChannelModel } from "@workbench/lib/model-utils";
 import { callScriptsReady } from "@workbench/stores/use-call-script-store";
-import { createModelChannel, encodeGroupModel, getModelConfigIssue, showUseGoodAIChannel, useConfigStore } from "@workbench/stores/use-config-store";
-import { saveUseGoodAIChannel } from "./browser";
+import { createModelChannel, decodeGroupModel, encodeGroupModel, getModelConfigIssue, showUseGoodAIChannels, useConfigStore } from "@workbench/stores/use-config-store";
 import { channels } from "./runtime";
+import { hasManualChannelConfig, openUseGoodAIAccount, readUseGoodAIAccount, readUseGoodAILegacyTarget, updateLegacyUseGoodAIAccount, updateUseGoodAIAccount, type AccountGuard, type LegacyImportSnapshot, type UseGoodAIAccount } from "./usegoodai-storage";
 
 const connectionLock = "infinite-canvas:usegoodai-connection";
 let changes: BroadcastChannel | undefined;
+let activeAccount: string | undefined;
+let legacyHost = false;
+let modelAuthority = new AbortController();
+let visibilityRevision = 0;
 
-function managedChannel(items: ModelChannel[]) {
-    return items.find((item) => isUseGoodAIManagedId(item.id));
+export type UseGoodAIScope = { accountId: string; groupId: string };
+export type UseGoodAIKey = UseGoodAIScope & { apiKey: string };
+export type UseGoodAIRoute =
+    | { purpose: "image"; protocol: "model-list"; modelId?: string }
+    | { purpose: "text"; protocol: TextAgentProtocol; modelId: string };
+export type UseGoodAIConnect = UseGoodAIKey & UseGoodAIRoute & { groupName: string };
+export type UseGoodAIInspection = "configured" | "empty" | "manual_required" | "storage_failed";
+export type UseGoodAIPurposeStatus = "restored" | "never_connected" | "disabled" | "unavailable";
+export type UseGoodAIConnectionError = "MODEL_LIST_AUTH" | "MODEL_LIST_LIMITED" | "MODEL_LIST_CONNECTION" | "MODEL_LIST_FAILED" |
+    "NO_USABLE_MODELS" | "STORAGE_FAILED" | "MANUAL_REQUIRED" | "CANCELLED" | "CONNECTION_CHANGED";
+
+function setVisible(account?: UseGoodAIAccount) {
+    visibilityRevision++;
+    showUseGoodAIChannels(account, { allowAutomaticText: !legacyHost });
 }
 
-async function readChannels() {
-    const saved = await channels.load();
-    if (saved === null) throw new Error("Channels unavailable");
-    return saved;
+export async function activateUseGoodAIAccount(accountId: string, guard: AccountGuard, legacy = false) {
+    if (!guard.isCurrent()) return;
+    legacyHost = legacy;
+    const previousAccount = activeAccount;
+    if (changeActiveAccount(accountId) && previousAccount) setVisible();
+    const revision = visibilityRevision;
+    const current = await openUseGoodAIAccount(accountId, guard);
+    if (!guard.isCurrent() || activeAccount !== accountId) return;
+    // 另一笔本页写入已发布了更新的快照时，旧读取结果不能回滚它。
+    if (current && revision === visibilityRevision) setVisible(current.record);
+    return current;
 }
 
-function hasManualConfig(items: ModelChannel[]) {
-    return items.some((item) => !isUseGoodAIManagedId(item.id) &&
-        item.groups.some((group) => group.apiKey || group.hasApiKey || group.models.length));
+function changeActiveAccount(accountId: string) {
+    if (activeAccount === accountId) return false;
+    cancelUseGoodAIAccountWork();
+    activeAccount = accountId;
+    return true;
 }
 
-function usable(channel: ModelChannel) {
-    const config = { ...useConfigStore.getState().config, channels: [channel] };
-    const [group] = channel.groups;
-    return channel.baseUrl === USEGOODAI_API_URL && channel.groups.length === 1 &&
-        group.id === channel.id && Boolean(group.apiKey) && group.models.some((model) =>
-            model.capability === "image" && !getModelConfigIssue(config, encodeGroupModel(group.id, model.name)));
+export function cancelUseGoodAIAccountWork() {
+    modelAuthority.abort();
+    modelAuthority = new AbortController();
 }
 
-function visibleConnection() {
-    return managedChannel(useConfigStore.getState().config.channels);
+async function reloadManagedChannels() {
+    const id = activeAccount;
+    if (!id) return;
+    const revision = visibilityRevision;
+    const account = await readUseGoodAIAccount(id);
+    if (activeAccount === id && revision === visibilityRevision) setVisible(account);
 }
 
-async function reloadManagedChannel() {
-    const visible = visibleConnection();
-    if (!visible) return;
-    const saved = managedChannel(await channels.load() ?? []);
-    if (visible !== visibleConnection()) return;
-    // 已打开的标签页保持自己的账号，换账号后要重新连接。
-    showUseGoodAIChannel(saved?.id === visible.id ? createModelChannel(saved) : undefined);
-}
-
-export function watchUseGoodAIConnection(attached: boolean) {
-    const saved = visibleConnection();
-    if (saved) showUseGoodAIChannel(attached ? undefined : saved, !attached);
-    const refresh = () => void reloadManagedChannel().catch(() => undefined);
+export async function watchUseGoodAIConnection(attached: boolean) {
+    if (!attached) {
+        const saved = await openUseGoodAIAccount();
+        if (saved) {
+            activeAccount = saved.id;
+            setVisible(saved.record);
+        }
+    }
+    const refresh = () => void reloadManagedChannels().catch(() => undefined);
     if (typeof BroadcastChannel !== "undefined") {
         changes = new BroadcastChannel(connectionLock);
         changes.onmessage = refresh;
     }
-    // Cover startup and tabs that were suspended during a connection change.
     window.addEventListener("pageshow", refresh);
     document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "visible") refresh();
     });
-    refresh();
+}
+
+export function hasUseGoodAIAccount() {
+    return Boolean(activeAccount);
+}
+
+export function getUseGoodAIAccountSignal() {
+    return modelAuthority.signal;
 }
 
 export async function assertUseGoodAIConnection(config: ModelExecutionConfig) {
     const { groupId, apiKey } = config;
     if (!groupId || !isUseGoodAIManagedId(groupId)) return;
-    const saved = managedChannel(await channels.load().catch(() => null) ?? []);
-    if (visibleConnection()?.id !== groupId || saved?.id !== groupId || saved.groups[0]?.apiKey !== apiKey) {
+    const accountId = useGoodAIAccountId(groupId);
+    const saved = accountId && await readUseGoodAIAccount(accountId).catch(() => null);
+    const visible = useConfigStore.getState().config.channels.find((channel) => channel.id === groupId);
+    const group = saved && saved.channels.find((channel) => channel.id === groupId)?.groups[0];
+    if (!accountId || activeAccount !== accountId || visible?.groups[0]?.apiKey !== apiKey ||
+        !group || group.apiKey !== apiKey || !group.models.some((model) => model.name === config.model)) {
         throw new ModelExecutionError("MODEL_CONFIG_MISSING");
     }
 }
 
-export type UseGoodAIScope = { accountId: string; groupId: string };
-export type UseGoodAIKey = UseGoodAIScope & { apiKey: string };
-export type UseGoodAIInspection = "configured" | "empty" | "manual_required" | "storage_failed";
-export type UseGoodAIConnectionError = "MODEL_LIST_AUTH" | "MODEL_LIST_LIMITED" | "MODEL_LIST_CONNECTION" | "MODEL_LIST_FAILED" |
-    "NO_USABLE_MODELS" | "STORAGE_FAILED" | "MANUAL_REQUIRED" | "CANCELLED" | "CONNECTION_CHANGED";
-
-function inspectSaved(current: ModelChannel[], id: string) {
-    const managed = current.filter((item) => isUseGoodAIManagedId(item.id));
-    if (managed.length === 1 && managed[0].id === id && usable(managed[0])) {
-        showUseGoodAIChannel(createModelChannel(managed[0]), true);
-        return "configured";
-    }
-    if (managed.length || hasManualConfig(current) || hasManualConfig(useConfigStore.getState().config.channels)) return "manual_required";
-    return "empty";
+function preferredModel(channel: ModelChannel, purpose: UseGoodAIPurpose, requested?: string) {
+    const config = { ...useConfigStore.getState().config, channels: [channel] };
+    const group = channel.groups[0];
+    if (channel.baseUrl !== USEGOODAI_API_URL || !group?.apiKey || group.id !== channel.id) return;
+    const usable = group.models.filter((item) => item.capability === purpose &&
+        !getModelConfigIssue(config, encodeGroupModel(group.id, item.name)));
+    const preferred = requested ?? (purpose === "image" ? USEGOODAI_DEFAULT_IMAGE_MODEL : undefined);
+    return usable.find((item) => item.name === preferred) ?? (requested ? undefined : usable[0]);
 }
 
-export async function inspectUseGoodAI({ accountId, groupId }: UseGoodAIScope): Promise<UseGoodAIInspection> {
+function selectionFor(record: UseGoodAIAccount, purpose: UseGoodAIPurpose) {
+    const selected = record.selected[purpose];
+    if (selected !== undefined) return selected;
+    // 旧版只有一个画图分组，迁入后可沿用，不需要为恢复改写记录。
+    if (purpose === "image") {
+        const legacy = record.channels.find((channel) => channel.groups[0]?.models.some((item) => item.capability === "image"));
+        const model = legacy && preferredModel(legacy, purpose);
+        if (legacy && model) return { channelId: legacy.id, modelId: model.name };
+    }
+}
+
+function inspectPurpose(record: UseGoodAIAccount, manual: boolean, purpose: UseGoodAIPurpose, imageId?: string): UseGoodAIPurposeStatus {
+    const selection = selectionFor(record, purpose);
+    if (selection === null) return "disabled";
+    if (selection) {
+        if (imageId && !selection.explicit && selection.channelId !== imageId) return "unavailable";
+        const channel = record.channels.find((item) => item.id === selection.channelId);
+        return channel && preferredModel(channel, purpose, selection.modelId)
+            ? "restored" : "unavailable";
+    }
+    if (imageId && record.disconnected.includes(imageId)) return "disabled";
+    const hasVisualRecord = purpose === "image" && record.channels.some((channel) => channel.id === imageId ||
+        channel.groups[0]?.models.some((item) => item.capability === "image"));
+    return manual || hasManualChannelConfig(useConfigStore.getState().config.channels) ||
+        record.automaticBlocked || hasVisualRecord ? "unavailable" : "never_connected";
+}
+
+export async function inspectUseGoodAIPurposes(accountId: string, imageGroupId: string | undefined, guard: AccountGuard) {
+    await callScriptsReady;
+    const current = await activateUseGoodAIAccount(accountId, guard);
+    if (!current) return undefined;
+    const supported = (status: UseGoodAIPurposeStatus) => status === "never_connected" && !navigator.locks ? "unavailable" : status;
+    const imageId = imageGroupId ? useGoodAIChannelId(accountId, imageGroupId) : undefined;
+    return {
+        image: imageId ? supported(inspectPurpose(current.record, current.manual, "image", imageId)) : "unavailable" as const,
+        text: supported(inspectPurpose(current.record, current.manual, "text")),
+    };
+}
+
+export async function inspectUseGoodAI({ accountId, groupId }: UseGoodAIScope, guard: AccountGuard): Promise<UseGoodAIInspection> {
     try {
-        const [saved] = await Promise.all([readChannels(), callScriptsReady]);
-        const status = inspectSaved(saved, useGoodAIChannelId(accountId, groupId));
-        return status === "empty" && !navigator.locks ? "storage_failed" : status;
+        await callScriptsReady;
+        const current = await activateUseGoodAIAccount(accountId, guard, true);
+        if (!current) return "manual_required";
+        const id = useGoodAIChannelId(accountId, groupId);
+        const status = inspectPurpose(current.record, current.manual, "image", id);
+        if (status === "restored" && selectionFor(current.record, "image")?.channelId === id) return "configured";
+        if (status === "never_connected") return navigator.locks ? "empty" : "storage_failed";
+        return "manual_required";
     } catch {
         return "storage_failed";
     }
 }
 
-function managedSnapshot(current: ModelChannel[]) {
-    return JSON.stringify(current.filter((item) => isUseGoodAIManagedId(item.id)));
+function connectionSnapshot(record: UseGoodAIAccount, id: string, purpose: UseGoodAIPurpose) {
+    return JSON.stringify([record.channels.find((channel) => channel.id === id), selectionFor(record, purpose),
+        record.disconnected.includes(id)]);
 }
 
-export async function readUseGoodAIImportSnapshot() {
-    return managedSnapshot(await readChannels());
+export async function readUseGoodAISnapshot(accountId: string, groupId: string, purpose: UseGoodAIPurpose) {
+    return connectionSnapshot(await readUseGoodAIAccount(accountId), useGoodAIChannelId(accountId, groupId), purpose);
 }
 
-type ManualImport = { snapshot: string; signal: AbortSignal; isCurrent: () => boolean };
-
-export async function connectUseGoodAI({ accountId, groupId, apiKey }: UseGoodAIKey, manual?: ManualImport): Promise<UseGoodAIConnectionError | undefined> {
+export async function connectUseGoodAI(data: UseGoodAIConnect, guard: AccountGuard, snapshot?: string | LegacyImportSnapshot): Promise<UseGoodAIConnectionError | undefined> {
+    const { accountId, groupId, groupName, purpose, apiKey, modelId } = data;
+    if (data.purpose === "text" && (data.protocol !== "responses" || !data.modelId.trim())) return "NO_USABLE_MODELS";
     const id = useGoodAIChannelId(accountId, groupId);
-    const active = () => !manual || (!manual.signal.aborted && manual.isCurrent());
-    const isEmpty = (current: ModelChannel[]) => !managedChannel(current) && !hasManualConfig(current) &&
-        !hasManualConfig(useConfigStore.getState().config.channels);
-    const channel = createModelChannel({
-        id, name: `UseGoodAI · 账号 ${accountId}`, baseUrl: USEGOODAI_API_URL,
-        groups: [{ id, name: `画图分组 ${groupId}`, apiKey, models: [] }],
-    });
+    const legacy = snapshot && typeof snapshot === "object" ? snapshot : undefined;
+    const accountSignal = modelAuthority.signal;
+    const active = () => !accountSignal.aborted && (legacy || activeAccount === accountId)
+        && !guard.signal?.aborted && guard.isCurrent();
+    const authority = { ...guard, isCurrent: active };
+    const channel = createModelChannel({ id, name: groupName, baseUrl: USEGOODAI_API_URL, groups: [{ id, name: groupName, apiKey, models: [] }] });
+    const group = channel.groups[0];
+    let names: string[] = [];
     const validate = async (): Promise<UseGoodAIConnectionError | undefined> => {
-        const group = channel.groups[0];
         try {
-            const names = await channels.listModels(channel, group, "openai", manual?.signal);
-            group.models = [...new Set(names.filter((name) => typeof name === "string" && name.trim()))]
-                .map(detectChannelModel);
+            names = await channels.listModels(channel, group, "openai", guard.signal);
+            const unique = [...new Set(names.filter((name) => typeof name === "string" && name.trim()))];
+            if (data.purpose === "text" && !unique.includes(data.modelId)) return "NO_USABLE_MODELS";
+            group.models = unique.map((name) => data.purpose === "text" && name === data.modelId
+                ? { name, capability: "text", scriptId: "openai-text" }
+                : detectChannelModel(name));
         } catch (error) {
             if (!active()) return "CANCELLED";
             if (error instanceof ModelExecutionError &&
@@ -130,35 +207,78 @@ export async function connectUseGoodAI({ accountId, groupId, apiKey }: UseGoodAI
             return "MODEL_LIST_FAILED";
         }
         if (!active()) return "CANCELLED";
-        if (!usable(channel)) return "NO_USABLE_MODELS";
+        if (!preferredModel(channel, purpose, modelId)) return "NO_USABLE_MODELS";
     };
     try {
         await callScriptsReady;
-        // 手动候选拉取模型期间不占用其他窗口的连接锁。提交时再比较原关联。
-        if (manual) {
-            if (!active()) return "CANCELLED";
+        if (!active()) return "CANCELLED";
+        const legacyTarget = legacy && legacy.accountId !== accountId ? await readUseGoodAILegacyTarget(accountId) : undefined;
+        if (snapshot !== undefined) {
             const error = await validate();
             if (error) return error;
         }
-        return await navigator.locks.request(connectionLock, { signal: manual?.signal }, async () => {
+        return await navigator.locks.request(connectionLock, { signal: guard.signal }, async () => {
             if (!active()) return "CANCELLED";
-            if (!manual) {
-                const status = inspectSaved(await readChannels(), id);
-                if (status === "configured") return;
-                if (status !== "empty") return "MANUAL_REQUIRED";
+            let expected = typeof snapshot === "string" ? snapshot : undefined;
+            if (snapshot === undefined) {
+                const current = await openUseGoodAIAccount(accountId, authority);
+                if (!current || !active()) return "CANCELLED";
+                const state = inspectPurpose(current.record, current.manual, purpose, id);
+                const selected = selectionFor(current.record, purpose);
+                if (state === "restored" && selected?.channelId === id) return;
+                if (state !== "never_connected") return "MANUAL_REQUIRED";
                 const error = await validate();
                 if (error) return error;
+                expected = connectionSnapshot(current.record, id, purpose);
             }
-            const saved = await saveUseGoodAIChannel(channel, {
-                accepts: manual ? (current) => managedSnapshot(current) === manual.snapshot : isEmpty,
-                signal: manual?.signal,
-                isCurrent: active,
-            });
-            if (!saved) {
-                if (manual) return "CONNECTION_CHANGED";
-                return inspectSaved(await readChannels(), id) === "configured" ? undefined : "MANUAL_REQUIRED";
+            let conflict: UseGoodAIConnectionError = "CONNECTION_CHANGED";
+            const update = (record: UseGoodAIAccount, manual = false) => {
+                if (snapshot === undefined && (manual || hasManualChannelConfig(useConfigStore.getState().config.channels))) {
+                    conflict = "MANUAL_REQUIRED";
+                    return;
+                }
+                if (!legacy && connectionSnapshot(record, id, purpose) !== expected) return;
+                const previousChannel = record.channels.find((item) => item.id === id);
+                const previous = previousChannel?.groups[0];
+                if (legacy && previousChannel && previous) {
+                    channel.name = previousChannel.name;
+                    group.name = previous.name;
+                }
+                const other = purpose === "image" ? "text" : "image";
+                // 同组可同时承载两个用途，替换 Key 时先确认另一用途的模型仍在目录。
+                const otherSelection = selectionFor(record, other);
+                if (otherSelection?.channelId === id && (!names.includes(otherSelection.modelId) || otherSelection.modelId === modelId)) {
+                    conflict = "NO_USABLE_MODELS";
+                    return;
+                }
+                const merged = new Map(group.models.map((item) => [item.name, item]));
+                for (const item of previous?.models ?? []) {
+                    if (item.name !== modelId && names.includes(item.name) && (purpose === "text" || item.capability === "text")) {
+                        merged.set(item.name, item);
+                    }
+                }
+                group.models = [...merged.values()];
+                const model = preferredModel(channel, purpose, modelId);
+                if (!model) {
+                    conflict = "NO_USABLE_MODELS";
+                    return;
+                }
+                return {
+                    channels: [...record.channels.filter((item) => item.id !== id), channel],
+                    selected: { ...record.selected, [purpose]: { channelId: id, modelId: model.name, explicit: snapshot !== undefined } },
+                    textPreferenceRevision: purpose === "text" && snapshot !== undefined ? crypto.randomUUID() : record.textPreferenceRevision,
+                    disconnected: record.disconnected.filter((item) => item !== id),
+                    automaticBlocked: false,
+                };
+            };
+            const saved = legacy ? await updateLegacyUseGoodAIAccount(accountId, legacy, legacyTarget, authority, update) :
+                await updateUseGoodAIAccount(accountId, authority, update, snapshot === undefined);
+            if (!saved) return conflict;
+            if (active()) {
+                if (legacy) legacyHost = true;
+                changeActiveAccount(accountId);
+                setVisible(saved);
             }
-            showUseGoodAIChannel(channel, true);
             changes?.postMessage(null);
         });
     } catch {
@@ -166,13 +286,37 @@ export async function connectUseGoodAI({ accountId, groupId, apiKey }: UseGoodAI
     }
 }
 
-export async function disconnectUseGoodAI(id: string) {
-    await navigator.locks.request(connectionLock, async () => {
-        const saved = managedChannel(await channels.load() ?? []);
-        if (saved?.id === id) {
-            await saveUseGoodAIChannel();
-            changes?.postMessage(null);
-        }
-        if (visibleConnection()?.id === id) showUseGoodAIChannel();
+export async function selectUseGoodAIGroup(id: string, purpose: UseGoodAIPurpose, modelId?: string) {
+    const accountId = useGoodAIAccountId(id);
+    if (!accountId || activeAccount !== accountId || (purpose === "text" && !modelId)) return;
+    const signal = modelAuthority.signal;
+    const guard = { signal, isCurrent: () => !signal.aborted };
+    const saved = await updateUseGoodAIAccount(accountId, guard, (record) => {
+        const channel = record.channels.find((item) => item.id === id);
+        const model = channel && preferredModel(channel, purpose, modelId);
+        if (model) return { ...record, selected: { ...record.selected, [purpose]: { channelId: id, modelId: model.name, explicit: true } },
+            textPreferenceRevision: purpose === "text" ? crypto.randomUUID() : record.textPreferenceRevision };
     });
+    if (saved && guard.isCurrent()) setVisible(saved);
+    if (saved) changes?.postMessage(null);
+}
+
+export async function disconnectUseGoodAI(id: string) {
+    const accountId = useGoodAIAccountId(id);
+    if (!accountId || activeAccount !== accountId) return;
+    const signal = modelAuthority.signal;
+    const guard = { signal, isCurrent: () => !signal.aborted };
+    const saved = await updateUseGoodAIAccount(accountId, guard, (record) => {
+        if (!record.channels.some((item) => item.id === id)) return;
+        const selected = { ...record.selected };
+        for (const purpose of ["image", "text"] as const) {
+            if (selectionFor(record, purpose)?.channelId === id) selected[purpose] = null;
+        }
+        const preference = decodeGroupModel(useConfigStore.getState().textModelPreference);
+        return { ...record, selected, channels: record.channels.filter((item) => item.id !== id),
+            textPreferenceRevision: preference?.groupId === id ? crypto.randomUUID() : record.textPreferenceRevision,
+            disconnected: [...new Set([...record.disconnected, id])] };
+    });
+    if (saved && guard.isCurrent()) setVisible(saved);
+    if (saved) changes?.postMessage(null);
 }

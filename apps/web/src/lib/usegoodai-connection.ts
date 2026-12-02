@@ -7,9 +7,11 @@ const allowedOrigins = [new URL(USEGOODAI_HOME_URL).origin, USEGOODAI_API_URL];
 type AutomaticConnection = Pick<typeof Connection, "watchUseGoodAIConnection" | "inspectUseGoodAI" | "connectUseGoodAI">;
 type Inspection = Connection.UseGoodAIScope & { origin: string };
 
-export function startUseGoodAIConnection(operations?: AutomaticConnection) {
+export async function startUseGoodAIConnection(operations?: AutomaticConnection) {
     const host: Window | null = window.parent !== window ? window.parent : window.opener;
-    operations?.watchUseGoodAIConnection(Boolean(host));
+    await operations?.watchUseGoodAIConnection(Boolean(host));
+    let controller = new AbortController();
+    const bridge = operations && (await import("@workbench/services/channels/usegoodai-bridge")).startUseGoodAIBridge(host, () => controller.abort());
     if (!host || host === window) return;
 
     let readyId = crypto.randomUUID();
@@ -20,21 +22,30 @@ export function startUseGoodAIConnection(operations?: AutomaticConnection) {
     const send = (origin: string, type: string, fields: object) => host.postMessage({
         type: canvasMessagePrefix + type, version: connectionVersion, readyId, ...fields,
     }, origin);
-    const finishOperation = () => {
+    window.addEventListener("pagehide", () => controller.abort());
+
+    const ready = (origin: string) => {
+        send(origin, "ready", { readyId: bridge?.offer(origin, readyId) ?? readyId });
+    };
+    const finishOperation = (signal: AbortSignal) => {
+        if (signal !== controller.signal || signal.aborted) return;
         busy = false;
         const origin = waitingHelloOrigin;
         waitingHelloOrigin = undefined;
-        if (origin) send(origin, "ready", {});
+        if (origin) ready(origin);
     };
 
     window.addEventListener("message", async ({ origin, source, data }) => {
         if (source !== host || !allowedOrigins.includes(origin) || !isCanvasMessage(data)) return;
+        const { signal } = controller;
+        if (signal.aborted && !bridge?.negotiated()) return;
         if (data.type === canvasMessagePrefix + "hello" && Object.keys(data).length === 2) {
-            if (busy) waitingHelloOrigin = origin;
-            else send(origin, "ready", {});
+            if (busy && !signal.aborted) waitingHelloOrigin = origin;
+            else ready(origin);
             return;
         }
-        if (busy) return;
+        const guard = { signal, isCurrent: () => !signal.aborted && !bridge?.negotiated() };
+        if (busy || !guard.isCurrent()) return;
         if (data.readyId !== readyId || !isRequestId(data.requestId) || data.requestId === data.apiKey ||
             data.requestId === inspectionId) return;
         const { requestId } = data;
@@ -45,11 +56,12 @@ export function startUseGoodAIConnection(operations?: AutomaticConnection) {
             inspectionId = requestId;
             busy = true;
             try {
-                const status = operations ? await operations.inspectUseGoodAI({ accountId, groupId }) : "storage_failed";
+                const status = operations ? await operations.inspectUseGoodAI({ accountId, groupId }, guard) : "storage_failed";
+                if (!guard.isCurrent()) return;
                 if (status === "empty") empty = { accountId, groupId, origin };
                 send(origin, "inspected", { requestId, status });
             } finally {
-                finishOperation();
+                finishOperation(signal);
             }
             return;
         }
@@ -64,16 +76,30 @@ export function startUseGoodAIConnection(operations?: AutomaticConnection) {
         try {
             const code = Object.keys(data).length !== 7 || !isUseGoodAIKey(data) ||
                 data.accountId !== scope.accountId || data.groupId !== scope.groupId ?
-                "INVALID_PAYLOAD" : await operations.connectUseGoodAI(data);
+                "INVALID_PAYLOAD" : await operations.connectUseGoodAI({
+                    accountId: scope.accountId, groupId: scope.groupId, apiKey: data.apiKey,
+                    groupName: `画图分组 ${scope.groupId}`, purpose: "image", protocol: "model-list",
+                }, guard);
+            if (!guard.isCurrent()) return;
             send(origin, "result", { readyId: previousReadyId, requestId, ...(code ? { ok: false, code } : { ok: true }) });
             if (code) toast.error(connectionErrors[code], { id: "usegoodai-connection" });
         } finally {
-            finishOperation();
+            finishOperation(signal);
         }
     });
 
     const referrerOrigin = document.referrer && new URL(document.referrer).origin;
     // iframe 重新加载后，referrer 可能变成画布自身，宿主窗口仍然是原父窗。
     const readyOrigins = allowedOrigins.includes(referrerOrigin) ? [referrerOrigin] : allowedOrigins;
-    for (const origin of readyOrigins) send(origin, "ready", {});
+    window.addEventListener("pageshow", (event) => {
+        if (!event.persisted || !controller.signal.aborted) return;
+        controller = new AbortController();
+        readyId = crypto.randomUUID();
+        busy = false;
+        waitingHelloOrigin = undefined;
+        empty = undefined;
+        inspectionId = undefined;
+        for (const origin of readyOrigins) ready(origin);
+    });
+    for (const origin of readyOrigins) ready(origin);
 }

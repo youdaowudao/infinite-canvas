@@ -1,4 +1,5 @@
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { Input } from "@infinite-canvas/plugin-sdk/ui/input";
 import { Plus, Trash2 } from "lucide-react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@infinite-canvas/plugin-sdk/ui/select";
@@ -6,23 +7,41 @@ import { toast } from "sonner";
 import type { ModelChannel } from "@infinite-canvas/shared/channels";
 import { isUseGoodAIManagedId, USEGOODAI_API_URL } from "@workbench/constant/usegoodai";
 import { network } from "@workbench/services/network/runtime";
-import { disconnectUseGoodAI } from "@workbench/services/channels/usegoodai";
+import { disconnectUseGoodAI, selectUseGoodAIGroup } from "@workbench/services/channels/usegoodai";
+import { getUseGoodAIBridgeView, openUseGoodAIBridge, subscribeUseGoodAIBridge } from "@workbench/services/channels/usegoodai-bridge";
 import { openUseGoodAIImport } from "@workbench/services/channels/usegoodai-import";
-import { createModelChannel, createModelGroup, normalizeChannelModels, updateChannels, useConfigStore } from "@workbench/stores/use-config-store";
+import { createModelChannel, createModelGroup, decodeGroupModel, normalizeChannelModels, updateChannels, useConfigStore } from "@workbench/stores/use-config-store";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
+import { ModelPicker } from "@workbench/components/model-picker";
 import { ChannelEditorPanel } from "./channel-editor-panel";
 import { ChannelRemoveConfirmation } from "./channel-remove-confirmation";
+import { UseGoodAIGroupDirectory } from "./usegoodai-group-directory";
 import styles from "./app-config-modal.module.css";
 import "./config-network.css";
 
 export function ConfigChannels({ signal }: { signal: AbortSignal }) {
     const config = useConfigStore((state) => state.config);
     const requestedSelection = useConfigStore((state) => state.configSelection);
+    const [groupsOpen, setShowGroups] = useState(false);
     const isWeb = network.kind === "browser";
+    const bridge = useSyncExternalStore(subscribeUseGoodAIBridge, getUseGoodAIBridgeView);
+    const canBrowseGroups = bridge.status !== "unavailable";
+    const showGroups = canBrowseGroups && groupsOpen;
+    useEffect(() => { if (isWeb && !signal.aborted) openUseGoodAIBridge(); }, [isWeb, signal]);
+    const managed = (id: string) => isWeb && isUseGoodAIManagedId(id);
+    const channelLabel = (channel: ModelChannel) => managed(channel.id) ? channel.groups[0]?.name || "已连接分组" : channel.name;
     const channels = isWeb ? config.channels.filter((channel) =>
         channel.id !== "default" || channel.name !== "默认渠道" || channel.groups.length > 0) : config.channels;
-    const selectedChannel = channels.find((channel) => channel.id === requestedSelection.channelId) ?? channels[0];
-    const managed = (id: string) => network.kind === "browser" && isUseGoodAIManagedId(id);
+    const selectedChannel = channels.find((channel) => channel.id === requestedSelection.channelId) ??
+        channels.find((channel) => managed(channel.id)) ?? channels[0];
+    const useOfSelectedChannel = [
+        { model: config.imageModel, label: "画图" },
+        { model: config.textModel, label: "文本" },
+        { model: config.videoModel, label: "视频" },
+        { model: config.audioModel, label: "音频" },
+    ].filter(({ model }) => selectedChannel && decodeGroupModel(model)?.groupId === selectedChannel.id)
+        .map(({ label }) => label).join("、");
+    const connectionLabel = canBrowseGroups ? "连接主站分组" : "从主站导入";
     const groupId = selectedChannel?.groups.find((group) => group.id === requestedSelection.groupId)?.id ?? selectedChannel?.groups[0]?.id;
     // 等当前渠道有了模型再显示分组和模型管理。
     const newChannel = Boolean(selectedChannel && !selectedChannel.groups.some((group) => group.models.length));
@@ -36,9 +55,14 @@ export function ConfigChannels({ signal }: { signal: AbortSignal }) {
         const next = { ...channel, groups: channel.groups.map((group) => ({ ...group, models: normalizeChannelModels(group.models) })) };
         saveChannels(useConfigStore.getState().config.channels.map((item) => item.id === channel.id ? next : item));
     };
+    const connectGroup = () => {
+        if (getUseGoodAIBridgeView().status === "unavailable") openUseGoodAIImport();
+        else setShowGroups(true);
+    };
     const addChannel = () => {
         const channel = createModelChannel({ name: `渠道 ${channels.length + 1}` });
         saveChannels([...config.channels, channel]);
+        setShowGroups(false);
         useConfigStore.setState({ configSelection: { tab: "builtin:channels", channelId: channel.id, groupId: channel.groups[0]?.id } });
     };
     const addGroup = (channel: ModelChannel) => {
@@ -47,7 +71,7 @@ export function ConfigChannels({ signal }: { signal: AbortSignal }) {
         useConfigStore.setState({ configSelection: { tab: "builtin:channels", channelId: channel.id, groupId: group.id } });
     };
     const deleteChannel = (id: string) => {
-        if (config.channels.length <= 1 && config.channels.some((channel) => channel.id === id)) {
+        if (!isWeb && channels.length <= 1 && channels.some((channel) => channel.id === id)) {
             toast.warning("至少保留一个渠道", workbenchMessageOptions.warning);
             return;
         }
@@ -60,53 +84,77 @@ export function ConfigChannels({ signal }: { signal: AbortSignal }) {
         if (selectedChannel?.id === channel.id && groupId === id) useConfigStore.setState({ configSelection: { tab: "builtin:channels", channelId: channel.id, groupId: groups[0]?.id } });
     };
 
-    const chooseChannel = (id: string) => useConfigStore.setState({ configSelection: { tab: "builtin:channels", channelId: id, groupId: channels.find((channel) => channel.id === id)!.groups[0]?.id } });
+    const chooseChannel = (id: string) => {
+        setShowGroups(false);
+        useConfigStore.setState({ configSelection: { tab: "builtin:channels", channelId: id, groupId: channels.find((channel) => channel.id === id)!.groups[0]?.id } });
+    };
     const chooseGroup = (id: string) => useConfigStore.setState({ configSelection: { tab: "builtin:channels", channelId: selectedChannel!.id, groupId: id } });
     return <div className={`${styles.channels} flex min-h-0 flex-1 flex-col`}>
-        {network.kind === "browser" && <div className="settings-network flex shrink-0 justify-end border-b border-(--channel-line) px-3 py-2">
-            <Button type="button" variant="outline" size="sm" onClick={openUseGoodAIImport}>从主站导入</Button>
-        </div>}
         <div data-channel-navigation className="settings-network generation-workspace-controls shrink-0 border-b border-(--channel-line) p-3 lg:hidden">
-            <div className="mb-2 flex items-center justify-between text-xs"><span>渠道</span><Button type="button" variant="ghost" size="xs" aria-label="新增渠道" className="w-6 px-0!" onClick={addChannel}><Plus aria-hidden className="size-3.5" /></Button></div>
+            <div className="mb-2 flex items-center justify-between text-xs">
+                <span>渠道</span>
+                <div className="flex items-center gap-2">
+                    {isWeb && <Button type="button" variant="ghost" size="xs" aria-current={showGroups || undefined} onClick={connectGroup}>{connectionLabel}</Button>}
+                    <Button type="button" variant="ghost" size="xs" className="w-6 px-0!" aria-label="新增渠道" onClick={addChannel}><Plus aria-hidden className="size-3.5" /></Button>
+                </div>
+            </div>
             <div className="flex items-center gap-2">
-                <Select value={selectedChannel?.id} onValueChange={chooseChannel}>
+                <Select value={showGroups ? "" : selectedChannel?.id} onValueChange={chooseChannel} disabled={isWeb && !channels.length}>
                     <SelectTrigger aria-label="选择渠道" className={styles.channelSelect}><SelectValue placeholder="选择渠道" /></SelectTrigger>
-                    <SelectContent>{channels.map((channel) => <SelectItem key={channel.id} value={channel.id}>{channel.name}</SelectItem>)}</SelectContent>
+                    <SelectContent>{channels.map((channel) => <SelectItem key={channel.id} value={channel.id}>{channelLabel(channel)}</SelectItem>)}</SelectContent>
                 </Select>
                 {selectedChannel && !managed(selectedChannel.id) && <RemoveNavigationItem key={selectedChannel.id} title="删除渠道" label={`删除渠道 ${selectedChannel.name}`} question={`删除渠道「${selectedChannel.name}」及全部分组？`} onConfirm={() => deleteChannel(selectedChannel.id)} />}
             </div>
         </div>
         <div className="flex min-h-0 flex-1">
             <div data-channel-navigation className="settings-network generation-workspace-controls hidden w-44 shrink-0 flex-col border-r border-(--channel-line) lg:flex">
-                <div className="flex h-14 shrink-0 items-center justify-between px-4"><h2 className="m-0 text-sm font-semibold">渠道</h2><Button type="button" variant="ghost" size="xs" className="w-6 px-0!" aria-label="新增渠道" title="新增渠道" onClick={addChannel}><Plus aria-hidden className="size-4" /></Button></div>
+                <div className="flex h-14 shrink-0 items-center justify-between px-4">
+                    <h2 className="m-0 text-sm font-semibold">渠道</h2>
+                    <Button type="button" variant="ghost" size="xs" className="w-6 px-0!" aria-label="新增渠道" title="新增渠道" onClick={addChannel}><Plus aria-hidden className="size-4" /></Button>
+                </div>
                 <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain px-2 pb-3">
-                    {channels.map((channel) => <div key={channel.id} className={styles.channelOption} data-active={selectedChannel?.id === channel.id}>
-                        <button type="button" className={`${styles.channelName} cursor-pointer py-2 text-left text-sm font-medium`} aria-current={selectedChannel?.id === channel.id} title={channel.name} onClick={() => chooseChannel(channel.id)}>{channel.name}</button>
+                    {isWeb && <Button type="button" variant={showGroups ? "secondary" : "ghost"} size="sm" className="w-full justify-start" aria-current={showGroups || undefined} onClick={connectGroup}><Plus aria-hidden className="size-4" />{connectionLabel}</Button>}
+                    {channels.map((channel) => <div key={channel.id} className={styles.channelOption} data-active={!showGroups && selectedChannel?.id === channel.id}>
+                        <button type="button" className={`${styles.channelName} cursor-pointer py-2 text-left text-sm font-medium`} aria-current={!showGroups && selectedChannel?.id === channel.id} title={channelLabel(channel)} onClick={() => chooseChannel(channel.id)}>{channelLabel(channel)}</button>
                         {!managed(channel.id) && <RemoveNavigationItem compact title="删除渠道" label={`删除渠道 ${channel.name}`} question={`删除渠道「${channel.name}」及全部分组？`} onConfirm={() => deleteChannel(channel.id)} />}
                     </div>)}
                 </div>
             </div>
-            {selectedChannel && managed(selectedChannel.id) ? <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                        <h2 className="text-sm font-semibold">{selectedChannel.name}</h2>
-                        <p className="text-xs text-muted-foreground">{selectedChannel.groups[0]?.name}</p>
+            {isWeb && showGroups ? <UseGoodAIGroupDirectory signal={signal} /> : selectedChannel && managed(selectedChannel.id) ? <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                            <h2 className="text-sm font-semibold">{channelLabel(selectedChannel)}</h2>
+                            <p className="break-all text-xs text-muted-foreground">{USEGOODAI_API_URL}</p>
+                        </div>
+                        <ChannelRemoveConfirmation question={`断开「${channelLabel(selectedChannel)}」？${useOfSelectedChannel ?
+                            `当前的${useOfSelectedChannel}选择将停用。` : "此分组中的模型将暂停在画布使用。"}`}
+                            onConfirm={() => disconnectUseGoodAI(selectedChannel.id).catch(() => {
+                                toast.error("暂时无法断开连接，请重试。", workbenchMessageOptions.error);
+                            })}>
+                            <Button type="button" variant="outline" size="sm">断开连接</Button>
+                        </ChannelRemoveConfirmation>
                     </div>
-                    <ChannelRemoveConfirmation question="断开此浏览器中的 UseGoodAI 连接？从主站重新打开可以接回。"
-                        onConfirm={() => disconnectUseGoodAI(selectedChannel.id).catch(() => {
-                            toast.error("暂时无法断开连接，请重试。", workbenchMessageOptions.error);
-                        })}>
-                        <Button type="button" variant="outline" size="sm">断开连接</Button>
-                    </ChannelRemoveConfirmation>
-                </div>
-                <ul className="space-y-2 text-sm" aria-label="分组模型">
-                    {selectedChannel.groups[0]?.models.map((model) => <li key={model.name} className="break-all">{model.name}</li>)}
-                </ul>
+                    <div className="flex flex-wrap gap-2">
+                        {selectedChannel.groups[0]?.models.some((model) => model.capability === "image") &&
+                            <Button type="button" variant="outline" size="sm" disabled={decodeGroupModel(config.imageModel)?.groupId === selectedChannel.id}
+                                onClick={() => void selectUseGoodAIGroup(selectedChannel.id, "image").catch(() => {
+                                    toast.error("分组选择未保存，请重试。", workbenchMessageOptions.error);
+                                })}>{decodeGroupModel(config.imageModel)?.groupId === selectedChannel.id ? "当前画图分组" : "设为默认画图分组"}</Button>}
+                        {selectedChannel.groups[0]?.models.some((model) => model.capability === "text") &&
+                            <ModelPicker config={{ ...config, channels: [selectedChannel] }} capability="text" placeholder="选择文本模型"
+                                value={config.textModel} onChange={(model) => void selectUseGoodAIGroup(selectedChannel.id, "text", decodeGroupModel(model)?.model)
+                                    .catch(() => toast.error("模型选择未保存，请重试。", workbenchMessageOptions.error))} />}
+                    </div>
+                    {selectedChannel.groups.map((group) => <section key={group.id} className="space-y-2">
+                        <ul className="space-y-2 text-sm" aria-label={group.name}>
+                            {group.models.map((model) => <li key={model.name} className="break-all">{model.name}</li>)}
+                        </ul>
+                    </section>)}
             </div> : <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                 {selectedChannel ? <div className="settings-network generation-workspace-controls shrink-0 border-b border-(--channel-line) p-4">
                     <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
                         <label className="grid min-w-0 gap-1.5 text-xs font-medium">渠道名称<Input className="settings-network-field text-sm! font-normal!" value={selectedChannel.name} onChange={(event) => updateChannel({ ...selectedChannel, name: event.target.value })} /></label>
-                        <label className="grid min-w-0 gap-1.5 text-xs font-medium">服务地址<Input className="settings-network-field text-sm! font-normal!" value={network.kind === "browser" ? USEGOODAI_API_URL : selectedChannel.baseUrl} readOnly={network.kind === "browser"} onChange={(event) => updateChannel({ ...selectedChannel, baseUrl: event.target.value })} placeholder="https://api.example.com" /></label>
+                        <label className="grid min-w-0 gap-1.5 text-xs font-medium">服务地址<Input className="settings-network-field text-sm! font-normal!" value={isWeb ? USEGOODAI_API_URL : selectedChannel.baseUrl} readOnly={isWeb} onChange={(event) => updateChannel({ ...selectedChannel, baseUrl: event.target.value })} placeholder="https://api.example.com" /></label>
                     </div>
                 </div> : null}
                 {!newChannel ? <div data-channel-navigation className="settings-network generation-workspace-controls shrink-0 border-b border-(--channel-line) p-3 lg:hidden">
@@ -136,7 +184,7 @@ export function ConfigChannels({ signal }: { signal: AbortSignal }) {
                         {selectedChannel ? <ChannelEditorPanel key={`${selectedChannel.id}:${groupId ?? ""}`} channel={selectedChannel} groupId={groupId} onChange={updateChannel} newChannel={newChannel} /> : <div className="flex h-full flex-col">
                             <h2 className="m-0 flex h-14 shrink-0 items-center border-b border-(--channel-line) px-4 text-sm font-semibold">模型</h2>
                             <div className="flex flex-1 items-center justify-center px-6 text-sm text-muted-foreground">
-                                {isWeb ? "点击「从主站导入」连接画图分组。" : "选择渠道和分组，管理模型及调用方式。"}
+                                {isWeb ? `点击「${connectionLabel}」以使用模型。` : "选择渠道和分组，管理模型及调用方式。"}
                             </div>
                         </div>}
                     </div>

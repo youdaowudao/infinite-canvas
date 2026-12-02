@@ -21,7 +21,7 @@ export async function executeCanvasTool(name: ToolName, input: unknown, projectI
     if (isSiteTool(name)) return runSiteTool(name, args, { canvasSnapshot: snapshot, signal });
     const request = buildCanvasToolRequest(name, args, snapshot, nanoid);
     const ops = request.input.ops as CanvasAgentOp[];
-    const next = await context.applyOps(ops);
+    const next = await context.applyOps(ops, signal);
     signal?.throwIfAborted();
     if (useAgentStore.getState().canvasContext?.applyOps !== context.applyOps) throw new Error("CANVAS_CHANGED");
     useAgentStore.getState().setCanvasContext({ ...context, snapshot: next });
@@ -42,7 +42,8 @@ export async function createCanvasTools(projectId: string, signal?: AbortSignal)
         }),
         execute: async (input, { abortSignal }) => {
             try {
-                return { ok: true, result: await executeCanvasTool(name, input, projectId, abortSignal) };
+                const execution = signal && abortSignal ? AbortSignal.any([signal, abortSignal]) : signal ?? abortSignal;
+                return { ok: true, result: await executeCanvasTool(name, input, projectId, execution) };
             } catch (error) {
                 return { ok: false, error: canvasToolError(error) };
             }
@@ -52,7 +53,11 @@ export async function createCanvasTools(projectId: string, signal?: AbortSignal)
     return { ...builtins, ...Object.fromEntries(plugins.map(({ descriptor, inputSchema, execute }) => [descriptor.name, tool({
         description: descriptor.description, inputSchema: zodSchema(inputSchema),
         execute: async (input, { abortSignal }) => {
-            try { return { ok: true, result: await execute(input, abortSignal) }; }
+            try {
+                const execution = signal && abortSignal ? AbortSignal.any([signal, abortSignal]) : signal ?? abortSignal;
+                execution?.throwIfAborted();
+                return { ok: true, result: await execute(input, execution) };
+            }
             catch (error) { return { ok: false, error: canvasToolError(error) }; }
         },
     })])) };

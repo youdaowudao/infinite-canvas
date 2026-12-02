@@ -9,6 +9,8 @@ import { agentHistoryReady, confirmChatSubmission, useAgentChatStore, type Agent
 import { channelWrites, resolveModelRequestConfig, useConfigStore } from "@workbench/stores/use-config-store";
 import { callScriptsReady } from "@workbench/stores/use-call-script-store";
 import { createCanvasTools } from "@workbench/lib/agent/canvas-tools";
+import { getUseGoodAIAccountSignal } from "@workbench/services/channels/usegoodai";
+import { network } from "@workbench/services/network/runtime";
 import { runModelCall } from "./model-plugin";
 import type { TextAgentResult } from "./text-agent";
 
@@ -45,6 +47,9 @@ export async function sendAgentMessage(projectId: string, prompt: string, option
     const submission = options.compact ? undefined : options.submission ?? createChatSubmission(projectId, prompt, options.images);
     if (submission && (submission.started || submission.projectId !== projectId || submission.selected !== selected)) return;
     const controller = new AbortController();
+    const account = network.kind === "browser" ? getUseGoodAIAccountSignal() : undefined;
+    const changeAccount = () => controller.abort(account?.reason);
+    account?.addEventListener("abort", changeAccount, { once: true });
     let finish!: () => void;
     const run = { projectId, threadId: submission?.threadId ?? selected, controller, done: new Promise<void>((resolve) => { finish = resolve; }) };
     useAgentChatStore.setState({ run });
@@ -88,6 +93,7 @@ export async function sendAgentMessage(projectId: string, prompt: string, option
             }
         }
     } finally {
+        account?.removeEventListener("abort", changeAccount);
         context.signal.removeEventListener("abort", stop);
         options.signal?.removeEventListener("abort", leave);
         unsubscribe();

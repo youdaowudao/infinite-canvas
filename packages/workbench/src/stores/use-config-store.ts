@@ -9,6 +9,7 @@ import { createSettingsWriter } from "@workbench/utils/settings-writer";
 import { channels } from "@workbench/services/channels/runtime";
 import { network } from "@workbench/services/network/runtime";
 import { isUseGoodAIManagedId, isUseGoodAIModelUrl, USEGOODAI_API_URL, USEGOODAI_DEFAULT_IMAGE_MODEL } from "@workbench/constant/usegoodai";
+import type { UseGoodAIAccount } from "@workbench/services/channels/usegoodai-storage";
 import { defaultCallScriptId } from "@workbench/lib/model-utils";
 import { defaultGenerationOptions, normalizeGenerationOptions, type GenerationOptions } from "@workbench/lib/generation-options";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
@@ -94,6 +95,10 @@ export const defaultConfig: AiConfig = {
 
 type ConfigStore = {
     config: AiConfig;
+    textModelPreference: string;
+    legacyTextPreferenceMigrated: boolean;
+    textModelPreferenceRevision?: string;
+    activeTextPreferenceRevision?: string;
     isConfigOpen: boolean;
     configSelection: { tab: string; channelId?: string; groupId?: string };
     configModel: string | null;
@@ -146,7 +151,9 @@ export function resolveModelForCapability(config: AiConfig, currentModel: string
 
 export function selectableModelsByCapability(config: AiConfig, capability?: ModelCapability) {
     if (!capability) return config.models;
-    return config.channels.flatMap((channel) => channel.groups.flatMap((group) => group.models.filter((model) => model.capability === capability).map((model) => encodeGroupModel(group.id, model.name))));
+    return config.channels.flatMap((channel) => channel.groups.flatMap((group) => group.models
+        .filter((model) => model.capability === capability)
+        .map((model) => encodeGroupModel(group.id, model.name))));
 }
 
 export function getModelConfigIssue(config: AiConfig, value: string, scripts: CallScript[] = listCallScripts(), requestedScriptId?: string) {
@@ -170,15 +177,23 @@ export function getModelConfigIssue(config: AiConfig, value: string, scripts: Ca
 }
 
 let setSessionConfig: StoreApi<ConfigStore>["setState"];
-const persistConfig = persist<ConfigStore, [], [], Pick<ConfigStore, "config">>(
+type PersistedConfig = Pick<ConfigStore, "config" | "textModelPreferenceRevision" | "legacyTextPreferenceMigrated">;
+const persistConfig = persist<ConfigStore, [], [], PersistedConfig>(
     (set) => ({
         config: defaultConfig,
+        textModelPreference: "",
+        legacyTextPreferenceMigrated: false,
         isConfigOpen: false,
         configSelection: { tab: "builtin:channels" },
         configModel: null,
         autoFetchGroupId: null,
         shouldPromptContinue: false,
-        updateConfig: (key, value) => set((state) => ({ config: { ...state.config, [key]: value } })),
+        updateConfig: (key, value) => set((state) => ({
+            config: { ...state.config, [key]: value },
+            ...(key === "textModel" && typeof value === "string" ? {
+                textModelPreference: value, textModelPreferenceRevision: state.activeTextPreferenceRevision,
+            } : {}),
+        })),
         isAiConfigReady: (config, model) => !getModelConfigIssue(config, model),
         openConfigDialog: (shouldPromptContinue = false, tab = "builtin:channels", configModel: string | null = null) => set({ isConfigOpen: true, shouldPromptContinue, configSelection: { tab }, configModel }),
         setConfigDialogOpen: (isConfigOpen) => set({ isConfigOpen, configModel: null }),
@@ -188,8 +203,18 @@ const persistConfig = persist<ConfigStore, [], [], Pick<ConfigStore, "config">>(
         name: CONFIG_STORE_KEY,
         storage: createJSONStorage(() => localStorage),
         version: 3,
-        partialize: (state) => ({ config: { ...state.config, channels: [], models: [], apiKey: "", baseUrl: "" } }),
-        merge: (persisted, current) => ({ ...current, config: { ...defaultConfig, ...(persisted as Pick<ConfigStore, "config"> | undefined)?.config, channels: [], models: [] } }),
+        partialize: (state) => ({ legacyTextPreferenceMigrated: state.legacyTextPreferenceMigrated, textModelPreferenceRevision: state.textModelPreferenceRevision, config: {
+            ...state.config, channels: [], models: [], apiKey: "", baseUrl: "",
+            textModel: network?.kind === "browser" ? state.textModelPreference : state.config.textModel,
+        } }),
+        merge: (persisted, current) => {
+            const saved = persisted as PersistedConfig | undefined;
+            const preferences = saved?.config;
+            return { ...current, textModelPreference: preferences?.textModel ?? "",
+                legacyTextPreferenceMigrated: saved?.legacyTextPreferenceMigrated ?? false,
+                textModelPreferenceRevision: saved?.textModelPreferenceRevision,
+                config: { ...defaultConfig, ...preferences, channels: [], models: [] } };
+        },
     },
 );
 export const useConfigStore = create<ConfigStore>()((set, get, api) => {
@@ -300,10 +325,23 @@ export const channelWrites = createSettingsWriter(async (value: ModelChannel[]) 
 
 export async function loadChannelConfig() {
     const saved = await channels.load();
-    const initial = (saved ?? defaultConfig.channels).map(createModelChannel);
+    const initial = network.kind === "browser"
+        ? (saved ?? []).filter((channel) => !isUseGoodAIManagedId(channel.id)).map(createModelChannel)
+        : (saved ?? defaultConfig.channels).map(createModelChannel);
     if (saved === null) await channels.save(initial);
-    const setConfig = network.kind === "browser" ? setSessionConfig : useConfigStore.setState;
-    setConfig((state) => ({ config: withChannels(state.config, initial) }));
+    const state = useConfigStore.getState();
+    if (network.kind === "browser" && !state.legacyTextPreferenceMigrated) {
+        // v1.0.1 的受管连接只有画图用途，断开后也可能残留旧偏好；新文本连接使用独立记录及选择修订号。
+        const groupId = decodeGroupModel(state.textModelPreference)?.groupId;
+        const clearText = state.textModelPreferenceRevision === undefined && groupId && isUseGoodAIManagedId(groupId);
+        const config = withChannels(clearText ? { ...state.config, textModel: "" } : state.config, initial);
+        try {
+            useConfigStore.setState({ config, legacyTextPreferenceMigrated: true, ...(clearText ? { textModelPreference: "" } : {}) });
+        } catch { /* 浏览器偏好未能写入时不阻塞启动，下次加载再迁移。 */ }
+    } else {
+        const setConfig = network.kind === "browser" ? setSessionConfig : useConfigStore.setState;
+        setConfig((state) => ({ config: withChannels(state.config, initial) }));
+    }
     void importChannelFromUrl();
 }
 
@@ -339,37 +377,53 @@ async function importChannelFromUrl() {
     useConfigStore.setState({ isConfigOpen: true, configSelection: { tab: "builtin:channels", channelId: channel.id, groupId: group.id }, autoFetchGroupId: apiKey ? group.id : null });
 }
 
-export function updateChannels(value: ModelChannel[]) {
-    if (network.kind === "browser") {
-        const managed = useConfigStore.getState().config.channels.filter((item) => isUseGoodAIManagedId(item.id));
-        value = [
-            ...value.filter((item) => !isUseGoodAIManagedId(item.id)).map((channel) => ({
+export function updateChannels(value: ModelChannel[], { waitForSave = false } = {}) {
+    const includeManaged = (items: ModelChannel[], current: ModelChannel[]) => network.kind === "browser"
+        ? [...items, ...current.filter((item) => isUseGoodAIManagedId(item.id))]
+        : items;
+    const normalized = (network.kind === "browser"
+        ? value.filter((item) => !isUseGoodAIManagedId(item.id)).map((channel) => ({
                 ...channel, groups: channel.groups.filter((group) => !isUseGoodAIManagedId(group.id)),
-            })),
-            ...managed,
-        ];
+            }))
+        : value).map(createModelChannel);
+    if (waitForSave) {
+        return channelWrites.save(normalized).then(() => {
+            useConfigStore.setState((state) => ({ config: withChannels(state.config, includeManaged(normalized, state.config.channels)) }));
+        });
     }
-    value = value.map(createModelChannel);
+    value = includeManaged(normalized, useConfigStore.getState().config.channels);
     useConfigStore.setState((state) => ({ config: withChannels(state.config, value) }));
     return channelWrites.save(value);
 }
 
-export function showUseGoodAIChannel(channel?: ModelChannel, selectDefaults = false) {
-    // 受管关联从 IndexedDB 恢复，派生的界面状态不需要额外保存浏览器偏好。
+export function showUseGoodAIChannels(account?: UseGoodAIAccount, { allowAutomaticText = true } = {}) {
     setSessionConfig((state) => {
-        const config = { ...state.config };
-        const current = config.channels.filter((item) => !isUseGoodAIManagedId(item.id));
-        if (channel) current.push(channel);
-        if (selectDefaults && channel) {
-            for (const key of ["imageModel", "videoModel", "textModel", "audioModel"] as const) {
-                const selection = decodeGroupModel(config[key]);
-                if (selection && isUseGoodAIManagedId(selection.groupId) &&
-                    !channel.groups.some((group) => group.id === selection.groupId && group.models.some((model) => model.name === selection.model))) {
-                    config[key] = "";
-                }
+        // 较新的受管选择或断开以 IndexedDB 回执为准，无需改写旧的浏览器偏好。
+        const activeTextPreferenceRevision = account?.textPreferenceRevision;
+        const textModel = state.textModelPreferenceRevision === activeTextPreferenceRevision ? state.textModelPreference : "";
+        const config = { ...state.config, textModel };
+        const managed = account?.channels ?? [];
+        for (const key of ["imageModel", "videoModel", "textModel", "audioModel"] as const) {
+            const value = decodeGroupModel(config[key]);
+            if (value && isUseGoodAIManagedId(value.groupId) &&
+                !managed.find((channel) => channel.id === value.groupId)?.groups[0]?.models.some((model) => model.name === value.model)) {
+                config[key] = "";
             }
         }
-        return { config: withChannels(config, current) };
+        const image = account?.selected.image;
+        if (image && decodeGroupModel(config.imageModel)?.groupId !== image.channelId) {
+            config.imageModel = encodeGroupModel(image.channelId, image.modelId);
+        }
+        const text = account?.selected.text;
+        if (text && (allowAutomaticText || text.explicit) && !config.textModel &&
+            managed.find((channel) => channel.id === text.channelId)?.groups[0]?.models.some((model) =>
+                model.capability === "text" && model.name === text.modelId)) {
+            config.textModel = encodeGroupModel(text.channelId, text.modelId);
+        }
+        const next = withChannels(config, [...config.channels.filter((channel) => !isUseGoodAIManagedId(channel.id)), ...managed]);
+        const imageGroup = decodeGroupModel(next.imageModel)?.groupId;
+        if (account?.selected.image === null && imageGroup && isUseGoodAIManagedId(imageGroup)) next.imageModel = "";
+        return { config: next, activeTextPreferenceRevision };
     });
 }
 
@@ -392,9 +446,11 @@ function withChannels(config: AiConfig, channels: ModelChannel[]): AiConfig {
 
 function pickDefaultModel(config: AiConfig, capability: ModelCapability, current: string) {
     if (current) return normalizeModelOptionValue(current, config.channels);
+    if (network?.kind === "browser" && capability === "text") return "";
     const options = selectableModelsByCapability(config, capability);
-    if (network?.kind === "browser" && capability === "image") {
-        const preferred = options.find((option) => modelOptionName(option) === USEGOODAI_DEFAULT_IMAGE_MODEL && !getModelConfigIssue(config, option));
+    if (network?.kind === "browser") {
+        const preferredName = capability === "image" ? USEGOODAI_DEFAULT_IMAGE_MODEL : undefined;
+        const preferred = options.find((option) => modelOptionName(option) === preferredName && !getModelConfigIssue(config, option));
         if (preferred) return preferred;
     }
     return options[0] || "";
