@@ -1,3 +1,4 @@
+import type { VideoRelaySpec } from "@infinite-canvas/shared/channels";
 import type { ModelGroup } from "@infinite-canvas/shared/channels";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { Input } from "@infinite-canvas/plugin-sdk/ui/input";
@@ -8,7 +9,7 @@ import { useRef, useState } from "react";
 import { ModelIcon } from "@workbench/components/model-icon";
 import styles from "./app-config-modal.module.css";
 
-export type FetchedModelList = { models: string[]; videoModels?: ReadonlySet<string>; trigger: HTMLButtonElement; signal: AbortSignal };
+export type FetchedModelList = { models: string[]; videoModels?: ReadonlyMap<string, VideoRelaySpec>; trigger: HTMLButtonElement; signal: AbortSignal };
 
 export function ModelSelectModal({ group, models, trigger, signal, onConfirm, onClose }: FetchedModelList & { group: ModelGroup; onConfirm: (names: string[]) => void; onClose: () => void }) {
     const dismissed = useRef(false);

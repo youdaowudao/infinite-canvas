@@ -128,6 +128,14 @@ Kling 只选择「Kling 协议视频」，由是否连接图片决定创建路�
 
 Seedance 参数参考[火山方舟视频生成文档](https://console.volcengine.com/ark/region%3Acn-beijing/docs/create-video-generation-task-api)。
 
+## UseGoodAI 通用视频
+
+UseGoodAI Web 版主站视频目录明确声明 `openai_video_relay` 时匹配「UseGoodAI 通用视频」，JSON 提交 `POST /v1/videos`，按原任务号查询并由 `GET /v1/videos/{id}/content` 下载成片。图片参考按模型目录对应规格校验 Base64 大小，不上传到音视频素材服务。
+
+Web 版「设置 → 对象存储」默认使用主站存储。本地参考音视频先向主站申请批次，浏览器直接 PUT 文件，再确认并取得读取链接；签名地址由主站提供，不在客户端设置主站存储凭据。确认失败时重试原批次；公网链接直接使用。用户也可选择自有存储，独立本地模式和其他协议继续使用原 S3 兼容配置。主站上传接口需要服务端实际启用后才能使用。
+
+「设置 → 偏好设置 → 生成等待」可配置同步生图请求时间（默认20分钟）、视频状态查询间隔（默认30秒）。自定义脚本显式指定的 HTTP 超时优先；通用脚本内部 `utils.poll` 参数保持原语义。应用视频任务按主站终态继续查询，不再因固定次数而停止。
+
 ## 为本地参考素材提供公开链接
 
 在「设置 → 对象存储」填写 S3 兼容上传地址、区域、存储桶、Access Key ID、Secret Access Key、公开访问地址及桶地址方式。支持 S3 兼容服务；TOS 应使用其 S3 兼容入口，R2 区域按服务要求填写 `auto`，MinIO 按实际区域和地址填写。

@@ -48,7 +48,7 @@ function setBinding(session: CanvasSession, binding: CanvasWebVideoTask, previou
     const status = binding.paused ? "idle" : "loading";
     if (!same || node.metadata?.webVideoSubmissionId !== undefined || node.metadata?.status !== status || node.metadata.errorDetails !== undefined) {
         session.updateDocument((document) => ({ ...document, nodes: document.nodes.map((node) => node.id === binding.nodeId ? {
-            ...node, metadata: { ...node.metadata, webVideoSubmissionId: undefined, webVideoTask: binding, status, errorDetails: undefined },
+            ...node, metadata: { ...node.metadata, webVideoSubmissionId: undefined, webVideoUpload: undefined, webVideoTask: binding, status, errorDetails: undefined },
         } : node) }), { source: { kind: "system", id: "web-video-task" }, history: false });
     }
 }

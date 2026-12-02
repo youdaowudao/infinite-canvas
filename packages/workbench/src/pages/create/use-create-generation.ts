@@ -208,7 +208,7 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
             } catch (error) {
                 if (signal.aborted && !received) return false;
                 const pending = Boolean(log.task && !isVideoTaskFailed(error)) || Boolean(log.taskId && (received || isLocalVideoPending(error)));
-                const detail = error instanceof ModelExecutionError ? error.message : "视频生成未完成，请检查生成设置后重试。";
+                const detail = error instanceof ModelExecutionError || isVideoTaskFailed(error) ? (error as Error).message : "视频生成未完成，请检查生成设置后重试。";
                 delivery = makeVideoDelivery(log, pending ? { status: "waiting", error: detail } : { status: "failed", error: detail });
             }
             const persisted = await deliverVideo(log, delivery);
@@ -279,7 +279,7 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
             } catch (error) {
                 if (signal?.aborted) return;
                 const pending = models.tasks && isLocalVideoPending(error);
-                const detail = error instanceof ModelExecutionError ? error.message : "视频生成未完成，请检查生成设置后重试。";
+                const detail = error instanceof ModelExecutionError || isVideoTaskFailed(error) ? (error as Error).message : "视频生成未完成，请检查生成设置后重试。";
                 await deliverVideo(log, makeVideoDelivery(log, pending ? { status: "waiting", error: detail } : { status: "failed", error: detail }));
                 toast.error(detail, workbenchMessageOptions.error);
                 return;

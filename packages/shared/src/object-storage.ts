@@ -1,6 +1,8 @@
 import { z } from "zod";
 
 export type ObjectStorageConfig = {
+    /** Web 版参考音视频默认使用主站授权，自有存储仍保留原配置。 */
+    source?: "usegoodai" | "custom";
     /**
      * S3 兼容上传服务的根地址。
      */
@@ -32,6 +34,7 @@ export type ObjectStorageConfig = {
 };
 
 export const objectStorageConfigSchema: z.ZodType<ObjectStorageConfig> = z.object({
+    source: z.enum(["usegoodai", "custom"]).optional(),
     endpoint: z.string(), region: z.string(), bucket: z.string(), accessKeyId: z.string(),
     secretAccessKey: z.string(), publicBaseUrl: z.string(), forcePathStyle: z.boolean(),
 });

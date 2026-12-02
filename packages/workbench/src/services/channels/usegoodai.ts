@@ -1,3 +1,4 @@
+import type { VideoRelaySpec } from "@infinite-canvas/shared/channels";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import type { ModelChannel } from "@infinite-canvas/shared/channels";
 import type { ModelExecutionConfig, TextAgentProtocol } from "@infinite-canvas/shared/model-execution";
@@ -194,7 +195,7 @@ export async function connectUseGoodAI(data: UseGoodAIConnect, guard: AccountGua
     let names: string[] = [];
     const validate = async (): Promise<UseGoodAIConnectionError | undefined> => {
         try {
-            let videoModels: ReadonlySet<string> | undefined;
+            let videoModels: ReadonlyMap<string, VideoRelaySpec> | undefined;
             names = await channels.listModels(channel, group, "openai", guard.signal, (models) => { videoModels = models; });
             const unique = [...new Set(names.filter((name) => typeof name === "string" && name.trim()))];
             if (data.purpose === "text" && !unique.includes(data.modelId)) return "NO_USABLE_MODELS";

@@ -1,5 +1,6 @@
 import { isUseGoodAIManagedId, USEGOODAI_API_URL, useGoodAIModelRequestUrl } from "@workbench/constant/usegoodai";
-import { executeModel } from "@infinite-canvas/model-runtime/execute";
+import { isPublicMediaUrl } from "@infinite-canvas/model-runtime/object-storage";
+import { executeModel, toModelError } from "@infinite-canvas/model-runtime/execute";
 import type { ModelCall } from "@infinite-canvas/shared/model-execution";
 import { useCallScriptStore } from "@workbench/stores/use-call-script-store";
 import { createBrowserScriptHost } from "../model-plugin";
@@ -7,6 +8,10 @@ import type { ModelAdapter, ModelRequestOptions } from "./types";
 import { observeModels } from "./observe";
 import { ModelExecutionError, modelErrorMessages, type ModelMediaInput } from "@infinite-canvas/shared/model-http";
 import { imageToDataUrl } from "@workbench/services/image-storage";
+import { readUseGoodAIVideoSpec } from "../usegoodai-video-references";
+import { validateUseGoodAIImages } from "../usegoodai-image-validation";
+import { uploadUseGoodAIReferences } from "../usegoodai-media";
+import { useWorkspaceConfigStore, workspaceConfigWrites } from "@workbench/stores/use-workspace-config-store";
 import { readMediaBlob } from "@workbench/services/file-storage";
 import { assertUseGoodAIConnection, getUseGoodAIAccountSignal } from "@workbench/services/channels/usegoodai";
 
@@ -89,6 +94,7 @@ export function createBrowserModels(): ModelAdapter {
             const temporaryUrls = new Map<string, Blob>();
             try {
                 const run = await browserRun(call, options);
+                const host = createBrowserScriptHost(run.signal);
                 const submission = await executeModel({ ...run, ...request, action: "video", inputs: async (signal) => {
                     const sources = await readReferences([
                         ...images.map((media) => ({ media, kind: "image" as const })),
@@ -96,8 +102,40 @@ export function createBrowserModels(): ModelAdapter {
                         ...(audios?.map((media) => ({ media, kind: "media" as const, temporaryUrls })) ?? []),
                     ], signal);
                     const audioIndex = images.length + (videos?.length ?? 0);
+                    if (run.call.scriptId === "usegoodai-video") {
+                        try {
+                            for (let index = 0; index < images.length; index++) {
+                                if (!isPublicMediaUrl(sources[index])) sources[index] = await host.toDataUrl(sources[index]);
+                            }
+                        } catch (error) { signal?.throwIfAborted(); throw toModelError(error); }
+                        const referenceImages = sources.slice(0, images.length);
+                        if (referenceImages.some((source) => source.startsWith("data:"))) {
+                            const spec = await readUseGoodAIVideoSpec(run.call, signal);
+                            validateUseGoodAIImages(spec, referenceImages, videos?.length ?? 0, audios?.length ?? 0, request.options);
+                        }
+                        const local = sources.flatMap((source, index) => index >= images.length && !isPublicMediaUrl(source) ? [{ source, index }] : []);
+                        if (local.length) {
+                            await workspaceConfigWrites.flush();
+                            signal?.throwIfAborted();
+                            if (useWorkspaceConfigStore.getState().objectStorage.source === "custom") {
+                                for (const item of local) {
+                                    try { sources[item.index] = await host.toPublicUrl(item.source); }
+                                    catch (error) { throw toModelError(error); }
+                                }
+                            } else {
+                                let files: Blob[];
+                                try { files = await Promise.all(local.map(({ source }) => temporaryUrls.get(source) ?? host.toBlob(source))); }
+                                catch (error) { signal?.throwIfAborted(); throw toModelError(error); }
+                                const receipt = await options?.onReferenceUpload?.() ?? { id: crypto.randomUUID(), resume: false };
+                                const urls = await uploadUseGoodAIReferences(files, run.call.apiKey, receipt, signal);
+                                local.forEach(({ index }, i) => { sources[index] = urls[i]; });
+                            }
+                        }
+                        signal?.throwIfAborted();
+                        await options?.beforeSubmit?.();
+                    }
                     return { images: sources.slice(0, images.length), videos: videos && sources.slice(images.length, audioIndex), audios: audios && sources.slice(audioIndex) };
-                } }, createBrowserScriptHost(run.signal));
+                } }, host);
                 if ("id" in submission) return submission;
                 const inputBlob = submission.result.url && temporaryUrls.get(submission.result.url);
                 return inputBlob ? { result: { blob: inputBlob } } : submission;

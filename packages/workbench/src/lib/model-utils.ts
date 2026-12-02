@@ -1,3 +1,4 @@
+import type { VideoRelaySpec } from "@infinite-canvas/shared/channels";
 import type { ModelCapability } from "@infinite-canvas/shared/models";
 
 const VIDEO_KEYWORDS = ["video", "sora", "veo", "kling", "hailuo", "seedance", "vidu", "runway", "luma", "pixverse", "gemini-omni", "即梦", "可灵", "海螺"];
@@ -36,10 +37,11 @@ export function detectChannelModel(name: string) {
 }
 
 /** 主站已声明视频转发协议时优先使用目录信息；旧目录的通用 Videos 默认也走本站 JSON。 */
-export function detectUseGoodAIModel(name: string, videoModels?: ReadonlySet<string>) {
+export function detectUseGoodAIModel(name: string, videoModels?: ReadonlyMap<string, VideoRelaySpec>) {
     const model = detectChannelModel(name);
-    return videoModels?.has(name) || model.scriptId === "openai-video"
-        ? { name, capability: "video" as const, scriptId: "usegoodai-video" } : model;
+    const videoSpec = videoModels?.get(name);
+    return videoSpec || model.scriptId === "openai-video"
+        ? { name, capability: "video" as const, scriptId: "usegoodai-video", ...(videoSpec ? { videoSpec } : {}) } : model;
 }
 
 /**

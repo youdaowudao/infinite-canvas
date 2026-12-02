@@ -1,9 +1,10 @@
 import axios from "axios";
+import { videoRelaySpecSchema, type VideoRelaySpec } from "@infinite-canvas/shared/channels";
 import type { ModelListFormat } from "@infinite-canvas/shared/channels";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import { buildModelApiUrl } from "./script.js";
 
-export async function fetchChannelModels(baseUrl: string, apiKey: string, format: ModelListFormat, mapUrl: (url: string) => string, signal?: AbortSignal, onVideoModels?: (names: ReadonlySet<string>) => void): Promise<string[]> {
+export async function fetchChannelModels(baseUrl: string, apiKey: string, format: ModelListFormat, mapUrl: (url: string) => string, signal?: AbortSignal, onVideoModels?: (models: ReadonlyMap<string, VideoRelaySpec>) => void): Promise<string[]> {
     const base = baseUrl.replace(/\/+$/, "");
     const root = /\/v1(?:beta)?$/i.test(base) ? base : `${base}/v1beta`;
     const endpoint = format === "gemini" ? `${root}/models` : buildModelApiUrl(baseUrl, "/models");
@@ -16,8 +17,12 @@ export async function fetchChannelModels(baseUrl: string, apiKey: string, format
         if (response.data.error) throw new axios.AxiosError("Model list failed", undefined, response.config, response.request, response);
         if (onVideoModels && format === "openai") {
             const models = Array.isArray(response.data.data) ? response.data.data : [];
-            onVideoModels(new Set(models.flatMap((item: { id?: string; video?: { protocol?: string } }) =>
-                typeof item.id === "string" && item.video?.protocol === "openai_video_relay" ? [item.id] : [])));
+            const specs = new Map<string, VideoRelaySpec>();
+            for (const item of models) {
+                const spec = videoRelaySpecSchema.safeParse(item?.video);
+                if (typeof item?.id === "string" && spec.success) specs.set(item.id, spec.data);
+            }
+            onVideoModels(specs);
         }
         const names = format === "gemini" ? (response.data.models || []).map((item: { name?: string }) => item.name?.replace(/^models\//, "")) : (response.data.data || []).map((item: { id?: string }) => item.id);
         return names.filter((name: string | undefined): name is string => Boolean(name)).sort((a: string, b: string) => a.localeCompare(b));

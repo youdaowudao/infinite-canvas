@@ -1,3 +1,4 @@
+import type { VideoRelaySpec } from "@infinite-canvas/shared/channels";
 import { usePluginStore } from "@workbench/stores/use-plugin-store";
 import type { ChannelModel, ModelChannel, ModelGroup, ModelListFormat } from "@infinite-canvas/shared/channels";
 import { ModelExecutionError, modelErrorMessages } from "@infinite-canvas/shared/model-http";
@@ -80,7 +81,7 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel }: {
         patchGroup({ models: group!.models.filter((model) => !names.has(model.name)) });
         setSelected((current) => new Set([...current].filter((name) => !names.has(name))));
     };
-    const addModels = (names: string[], videoModels?: ReadonlySet<string>) => {
+    const addModels = (names: string[], videoModels?: ReadonlyMap<string, VideoRelaySpec>) => {
         const current = useConfigStore.getState().config.channels.find((item) => item.id === channel.id)!;
         onChange({ ...current, groups: current.groups.map((item) => item.id === groupId ? { ...item, models: [...item.models, ...names.filter((name) => !item.models.some((model) => model.name === name)).map((name) => network.kind === "browser" ? detectUseGoodAIModel(name, videoModels) : detectChannelModel(name))] } : item) });
         setSearch("");
@@ -101,7 +102,7 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel }: {
         setLoading(true);
         try {
             await channelWrites.flush();
-            let videoModels: ReadonlySet<string> | undefined;
+            let videoModels: ReadonlyMap<string, VideoRelaySpec> | undefined;
             const models = [...new Set(await channels.listModels(channel, group!, listFormat, controller.signal, (names) => { videoModels = names; }))];
             if (controller.signal.aborted) return;
             if (!models.length) {

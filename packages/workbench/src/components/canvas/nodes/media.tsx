@@ -13,7 +13,7 @@ export function MediaContent({ ctx }: CanvasNodeContentProps) {
     if (node.metadata?.status === "loading") return (
         <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.activeStroke }}>
             <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
-            <span className="text-[10px] tracking-[0.2em]">生成中</span>
+            <span className="text-[10px] tracking-[0.2em]">{node.metadata.webVideoUpload ? "正在上传参考素材" : "生成中"}</span>
         </div>
     );
     if (node.metadata?.status === "error") return (
@@ -32,7 +32,7 @@ export function MediaContent({ ctx }: CanvasNodeContentProps) {
                 onMouseDown={(event) => event.stopPropagation()}
             >
                 <RefreshCw className="size-3.5" />
-                {node.metadata.tasks?.length ? "查询原任务" : "重试"}
+                {node.metadata.tasks?.length || node.metadata.webVideoTask ? "查询原任务" : node.metadata.webVideoUpload ? "继续上传" : "重试"}
             </button>
         </div>
     );

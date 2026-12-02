@@ -1,10 +1,11 @@
+import { network } from "@workbench/services/network/runtime";
 import { Input } from "@infinite-canvas/plugin-sdk/ui/input";
 import type { ObjectStorageConfig } from "@infinite-canvas/shared/object-storage";
 import { useWorkspaceConfigStore } from "@workbench/stores/use-workspace-config-store";
 import { SettingsNetworkSwitch, SettingsPasswordInput } from "./settings-network-controls";
 import "./config-network.css";
 
-const fields: { key: Exclude<keyof ObjectStorageConfig, "forcePathStyle">; label: string; placeholder?: string; passwordAutoComplete?: string }[] = [
+const fields: { key: Exclude<keyof ObjectStorageConfig, "forcePathStyle" | "source">; label: string; placeholder?: string; passwordAutoComplete?: string }[] = [
     { key: "endpoint", label: "上传服务地址", placeholder: "https://s3.example.com" },
     { key: "region", label: "存储区域", placeholder: "cn-beijing" },
     { key: "bucket", label: "存储桶名称" },
@@ -16,8 +17,22 @@ const fields: { key: Exclude<keyof ObjectStorageConfig, "forcePathStyle">; label
 export function ConfigObjectStorage() {
     const storage = useWorkspaceConfigStore((state) => state.objectStorage);
     const update = useWorkspaceConfigStore((state) => state.updateObjectStorage);
+    const isWeb = network.kind === "browser";
+    const managed = isWeb && storage.source !== "custom";
     return (
         <div className="settings-network generation-workspace-controls">
+            {isWeb ? <div className="mb-5 space-y-2">
+                <label className="flex cursor-pointer items-center gap-2 text-sm">
+                    <input type="radio" name="reference-storage" checked={managed} onChange={() => void update("source", "usegoodai")} />
+                    使用主站存储（默认）
+                </label>
+                <label className="flex cursor-pointer items-center gap-2 text-sm">
+                    <input type="radio" name="reference-storage" checked={!managed} onChange={() => void update("source", "custom")} />
+                    使用自有存储
+                </label>
+                <p className="text-sm opacity-65">主站通用视频的本地参考视频和音频在生成前自动上传，无需另填密钥。其他调用方式需要公网链接时，请选择自有存储并配置。</p>
+            </div> : null}
+            {!managed ? <>
             <p className="mb-4 text-sm opacity-65">需要公开链接的调用方式会将本地参考素材上传到这里；已有公开链接直接使用。支持 S3 兼容存储，包括 TOS、R2、MinIO。</p>
             <div className="grid gap-x-4 md:grid-cols-2">
                 {fields.map(({ key, label, placeholder, passwordAutoComplete }) => {
@@ -35,6 +50,7 @@ export function ConfigObjectStorage() {
             </div>
             <p id="object-storage-path-hint" className="mb-6 min-h-6 text-muted-foreground">开启：地址/存储桶/文件；关闭：存储桶.地址/文件。按存储服务要求选择。</p>
             <p className="text-sm opacity-65">公开访问地址必须允许模型服务读取文件。上传的参考素材需在存储服务中自行管理。</p>
+            </> : null}
         </div>
     );
 }

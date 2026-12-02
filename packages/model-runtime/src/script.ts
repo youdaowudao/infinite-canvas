@@ -86,7 +86,11 @@ function traceValue(value: unknown): unknown {
         return fields;
     }
     if (Array.isArray(value)) return value.map(traceValue);
-    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, traceValue(item)]));
+    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([name, item]) => [
+        name, (name === "videos" || name === "audios") && Array.isArray(item)
+            ? item.map((source) => typeof source === "string" && /^https?:/i.test(source) ? "[参考素材链接]" : traceValue(source))
+            : traceValue(item),
+    ]));
     return value;
 }
 
