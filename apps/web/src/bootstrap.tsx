@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { toast } from "sonner";
 import "@infinite-canvas/workbench/styles/app.css";
@@ -21,20 +21,29 @@ registerBundledPlugin({
     infiniteCanvas: { id: "themes", name: themesMeta.name, client: "dist/client.js" },
 }, async () => (await import("canvas-plugin-themes/src/plugin")).default);
 
-export function mountWeb(incompleteMigration: boolean, connectionUnavailable: boolean) {
+function WebApp({ startConnection }: { startConnection: () => void }) {
+    useEffect(() => {
+        if (window.parent !== window || window.opener) {
+            toast.info("正在连接主站…", { position: "top-right", id: "usegoodai-startup" });
+        }
+        startConnection();
+    }, [startConnection]);
+    return <NavigationContext.Provider value={navigationTools}>
+        <AppProviders>
+            <RouterProvider router={router} />
+            <LocalStorageNotice />
+        </AppProviders>
+    </NavigationContext.Provider>;
+}
+
+export function mountWeb(incompleteMigration: boolean, startConnection: () => void) {
     initAnalytics();
     document.body.style.fontFamily = '"SF Pro Display","SF Pro Text","PingFang SC","Microsoft YaHei","Helvetica Neue",sans-serif';
 
     createRoot(document.getElementById("root")!).render(
         <React.StrictMode>
-            <NavigationContext.Provider value={navigationTools}>
-                <AppProviders>
-                    <RouterProvider router={router} />
-                    <LocalStorageNotice />
-                </AppProviders>
-            </NavigationContext.Provider>
+            <WebApp startConnection={startConnection} />
         </React.StrictMode>,
     );
     if (incompleteMigration) toast.warning("已升级可读取的旧版内容，部分记录或媒体无法完整恢复。旧版数据仍保留。");
-    if (connectionUnavailable) toast.warning("暂时无法自动连接主站，可重新加载后重试。");
 }

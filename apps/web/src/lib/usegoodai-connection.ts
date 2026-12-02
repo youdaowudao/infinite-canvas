@@ -82,7 +82,7 @@ export async function startUseGoodAIConnection(operations?: AutomaticConnection)
                 }, guard);
             if (!guard.isCurrent()) return;
             send(origin, "result", { readyId: previousReadyId, requestId, ...(code ? { ok: false, code } : { ok: true }) });
-            if (code) toast.error(connectionErrors[code], { id: "usegoodai-connection" });
+            if (code) toast.error(connectionErrors[code], { id: "usegoodai-connection", position: "top-right" });
         } finally {
             finishOperation(signal);
         }

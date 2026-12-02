@@ -11,6 +11,7 @@ function showStartupStatus(message: string, retryLabel?: string) {
 }
 
 let connectionListening = false;
+let connectionStarting = false;
 let migrating = false;
 let incomplete = false;
 
@@ -21,28 +22,14 @@ void startBrowser(async () => {
     incomplete = result.incomplete > 0;
     migrating = false;
 }, () => showStartupStatus("本地存储升级被其他页面占用，关闭其他画布标签页后将自动继续。", "重试")).then(async () => {
-    const [{ mountWeb }, [receiver, operations]] = await Promise.all([
-        import("./bootstrap"),
-        Promise.allSettled([
-            import("./lib/usegoodai-connection"),
-            import("@workbench/services/channels/usegoodai"),
-        ]),
-    ]);
-    let connectionUnavailable = receiver.status === "rejected" || operations.status === "rejected";
-    if (receiver.status === "fulfilled") {
-        try {
-            await receiver.value.startUseGoodAIConnection(operations.status === "fulfilled" ? operations.value : undefined);
-            connectionListening = true;
-        } catch {
-            connectionUnavailable = true;
-            await receiver.value.startUseGoodAIConnection().catch(() => undefined);
-        }
-    }
-    if (connectionUnavailable && (window.parent !== window || window.opener)) {
-        const { showUseGoodAIChannels } = await import("@workbench/stores/use-config-store");
-        showUseGoodAIChannels();
-    }
-    mountWeb(incomplete, connectionUnavailable);
+    const { mountWeb } = await import("./bootstrap");
+    mountWeb(incomplete, () => {
+        if (connectionStarting) return;
+        connectionStarting = true;
+        void startConnection().catch(() => {
+            void import("sonner").then(({ toast }) => toast.error("连接失败：暂时无法连接主站，请重新加载后重试。", { position: "top-right", id: "usegoodai-startup" })).catch(() => undefined);
+        });
+    });
 }).catch((error) => {
     console.error("[web] startup failed", error);
     if (migrating) {
@@ -55,3 +42,28 @@ void startBrowser(async () => {
             startUseGoodAIConnection()).catch(() => undefined);
     }
 });
+
+async function startConnection() {
+    const [receiver, operations] = await Promise.allSettled([
+        import("./lib/usegoodai-connection"),
+        import("@workbench/services/channels/usegoodai"),
+    ]);
+    let unavailable = receiver.status === "rejected" || operations.status === "rejected";
+    if (receiver.status === "fulfilled") {
+        try {
+            await receiver.value.startUseGoodAIConnection(operations.status === "fulfilled" ? operations.value : undefined);
+            connectionListening = true;
+        } catch {
+            unavailable = true;
+            await receiver.value.startUseGoodAIConnection().catch(() => undefined);
+        }
+    }
+    if (unavailable) {
+        if (window.parent !== window || window.opener) {
+            const { showUseGoodAIChannels } = await import("@workbench/stores/use-config-store");
+            showUseGoodAIChannels();
+        }
+        const { toast } = await import("sonner");
+        toast.error("连接失败：暂时无法连接主站，请重新加载后重试。", { position: "top-right", id: "usegoodai-startup" });
+    }
+}

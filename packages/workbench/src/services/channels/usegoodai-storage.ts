@@ -8,6 +8,7 @@ export type UseGoodAISelection = { channelId: string; modelId: string; explicit?
 export type UseGoodAIAccount = {
     channels: ModelChannel[];
     selected: Partial<Record<UseGoodAIPurpose, UseGoodAISelection | null>>;
+    catalogOnlyChannelIds?: string[];
     textPreferenceRevision?: string;
     disconnected: string[];
     automaticBlocked: boolean;
@@ -45,6 +46,8 @@ function validateAccount(value: UseGoodAIAccount, id: string) {
     if (!value || !Array.isArray(value.channels) || !Array.isArray(value.disconnected) ||
         !value.selected || typeof value.selected !== "object" || typeof value.automaticBlocked !== "boolean" ||
         (value.textPreferenceRevision !== undefined && typeof value.textPreferenceRevision !== "string") ||
+        (value.catalogOnlyChannelIds !== undefined && (!Array.isArray(value.catalogOnlyChannelIds) ||
+            value.catalogOnlyChannelIds.some((channelId) => useGoodAIAccountId(channelId) !== id))) ||
         value.channels.some((channel) => useGoodAIAccountId(channel.id) !== id || channel.groups.length !== 1 || channel.groups[0].id !== channel.id)) {
         throw new StorageError("STORAGE_UNAVAILABLE");
     }

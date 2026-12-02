@@ -103,6 +103,7 @@ type ConfigStore = {
     legacyTextPreferenceMigrated: boolean;
     textModelPreferenceRevision?: string;
     activeTextPreferenceRevision?: string;
+    catalogOnlyChannelIds?: string[];
     isConfigOpen: boolean;
     configSelection: { tab: string; channelId?: string; groupId?: string };
     configModel: string | null;
@@ -431,14 +432,15 @@ export function showUseGoodAIChannels(account?: UseGoodAIAccount, { allowAutomat
                 model.capability === "text" && model.name === text.modelId)) {
             config.textModel = encodeGroupModel(text.channelId, text.modelId);
         }
-        const next = withChannels(config, [...config.channels.filter((channel) => !isUseGoodAIManagedId(channel.id)), ...managed]);
+        const catalogOnlyChannelIds = account?.catalogOnlyChannelIds;
+        const next = withChannels(config, [...config.channels.filter((channel) => !isUseGoodAIManagedId(channel.id)), ...managed], catalogOnlyChannelIds ?? []);
         const imageGroup = decodeGroupModel(next.imageModel)?.groupId;
         if (account?.selected.image === null && imageGroup && isUseGoodAIManagedId(imageGroup)) next.imageModel = "";
-        return { config: next, activeTextPreferenceRevision };
+        return { config: next, activeTextPreferenceRevision, catalogOnlyChannelIds };
     });
 }
 
-function withChannels(config: AiConfig, channels: ModelChannel[]): AiConfig {
+function withChannels(config: AiConfig, channels: ModelChannel[], catalogOnlyIds = useConfigStore.getState().catalogOnlyChannelIds ?? []): AiConfig {
     const next: AiConfig = {
         ...config,
         baseUrl: network?.kind === "browser" ? USEGOODAI_API_URL : config.baseUrl,
@@ -448,17 +450,17 @@ function withChannels(config: AiConfig, channels: ModelChannel[]): AiConfig {
     return {
         ...next,
         generationOptions: normalizeGenerationOptions(config.generationOptions),
-        imageModel: pickDefaultModel(next, "image", config.imageModel),
-        videoModel: pickDefaultModel(next, "video", config.videoModel),
-        textModel: pickDefaultModel(next, "text", config.textModel),
-        audioModel: pickDefaultModel(next, "audio", config.audioModel),
+        imageModel: pickDefaultModel(next, "image", config.imageModel, catalogOnlyIds),
+        videoModel: pickDefaultModel(next, "video", config.videoModel, catalogOnlyIds),
+        textModel: pickDefaultModel(next, "text", config.textModel, catalogOnlyIds),
+        audioModel: pickDefaultModel(next, "audio", config.audioModel, catalogOnlyIds),
     };
 }
 
-function pickDefaultModel(config: AiConfig, capability: ModelCapability, current: string) {
+function pickDefaultModel(config: AiConfig, capability: ModelCapability, current: string, catalogOnlyIds: string[]) {
     if (current) return normalizeModelOptionValue(current, config.channels);
     if (network?.kind === "browser" && capability === "text") return "";
-    const options = selectableModelsByCapability(config, capability);
+    const options = selectableModelsByCapability({ ...config, channels: config.channels.filter((channel) => !catalogOnlyIds.includes(channel.id)) }, capability);
     if (network?.kind === "browser") {
         const preferredName = capability === "image" ? USEGOODAI_DEFAULT_IMAGE_MODEL : undefined;
         const preferred = options.find((option) => modelOptionName(option) === preferredName && !getModelConfigIssue(config, option));

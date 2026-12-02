@@ -4,15 +4,17 @@ import { Input } from "@infinite-canvas/plugin-sdk/ui/input";
 import { Plus, Trash2 } from "lucide-react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@infinite-canvas/plugin-sdk/ui/select";
 import { toast } from "sonner";
-import type { ModelChannel } from "@infinite-canvas/shared/channels";
+import type { ChannelModel, ModelChannel } from "@infinite-canvas/shared/channels";
 import { isUseGoodAIManagedId, USEGOODAI_API_URL } from "@workbench/constant/usegoodai";
 import { network } from "@workbench/services/network/runtime";
-import { disconnectUseGoodAI, selectUseGoodAIGroup } from "@workbench/services/channels/usegoodai";
+import { disconnectUseGoodAI, selectUseGoodAIGroup, selectUseGoodAIModelScript } from "@workbench/services/channels/usegoodai";
 import { getUseGoodAIBridgeView, openUseGoodAIBridge, subscribeUseGoodAIBridge } from "@workbench/services/channels/usegoodai-bridge";
 import { openUseGoodAIImport } from "@workbench/services/channels/usegoodai-import";
 import { createModelChannel, createModelGroup, decodeGroupModel, normalizeChannelModels, updateChannels, useConfigStore } from "@workbench/stores/use-config-store";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { ModelPicker } from "@workbench/components/model-picker";
+import { listCallScripts } from "@workbench/stores/use-call-script-store";
+import { ModelCallSelectModal } from "./model-call-select-modal";
 import { ChannelEditorPanel } from "./channel-editor-panel";
 import { ChannelRemoveConfirmation } from "./channel-remove-confirmation";
 import { UseGoodAIGroupDirectory } from "./usegoodai-group-directory";
@@ -23,6 +25,7 @@ export function ConfigChannels({ signal }: { signal: AbortSignal }) {
     const config = useConfigStore((state) => state.config);
     const requestedSelection = useConfigStore((state) => state.configSelection);
     const [groupsOpen, setShowGroups] = useState(false);
+    const [callTarget, setCallTarget] = useState<{ channelId: string; model: ChannelModel; trigger: HTMLButtonElement } | null>(null);
     const isWeb = network.kind === "browser";
     const bridge = useSyncExternalStore(subscribeUseGoodAIBridge, getUseGoodAIBridgeView);
     const canBrowseGroups = bridge.status !== "unavailable";
@@ -34,6 +37,7 @@ export function ConfigChannels({ signal }: { signal: AbortSignal }) {
         channel.id !== "default" || channel.name !== "默认渠道" || channel.groups.length > 0) : config.channels;
     const selectedChannel = channels.find((channel) => channel.id === requestedSelection.channelId) ??
         channels.find((channel) => managed(channel.id)) ?? channels[0];
+    useEffect(() => { setCallTarget(null); }, [selectedChannel?.id]);
     const useOfSelectedChannel = [
         { model: config.imageModel, label: "画图" },
         { model: config.textModel, label: "文本" },
@@ -41,7 +45,7 @@ export function ConfigChannels({ signal }: { signal: AbortSignal }) {
         { model: config.audioModel, label: "音频" },
     ].filter(({ model }) => selectedChannel && decodeGroupModel(model)?.groupId === selectedChannel.id)
         .map(({ label }) => label).join("、");
-    const connectionLabel = canBrowseGroups ? "连接主站分组" : "从主站导入";
+    const connectionLabel = canBrowseGroups ? "连接主站" : "从主站导入";
     const groupId = selectedChannel?.groups.find((group) => group.id === requestedSelection.groupId)?.id ?? selectedChannel?.groups[0]?.id;
     // 等当前渠道有了模型再显示分组和模型管理。
     const newChannel = Boolean(selectedChannel && !selectedChannel.groups.some((group) => group.models.length));
@@ -86,7 +90,7 @@ export function ConfigChannels({ signal }: { signal: AbortSignal }) {
 
     const chooseChannel = (id: string) => {
         setShowGroups(false);
-        useConfigStore.setState({ configSelection: { tab: "builtin:channels", channelId: id, groupId: channels.find((channel) => channel.id === id)!.groups[0]?.id } });
+        useConfigStore.setState({ configSelection: { tab: "builtin:channels", channelId: id, groupId: useConfigStore.getState().config.channels.find((channel) => channel.id === id)?.groups[0]?.id } });
     };
     const chooseGroup = (id: string) => useConfigStore.setState({ configSelection: { tab: "builtin:channels", channelId: selectedChannel!.id, groupId: id } });
     return <div className={`${styles.channels} flex min-h-0 flex-1 flex-col`}>
@@ -120,7 +124,7 @@ export function ConfigChannels({ signal }: { signal: AbortSignal }) {
                     </div>)}
                 </div>
             </div>
-            {isWeb && showGroups ? <UseGoodAIGroupDirectory signal={signal} /> : selectedChannel && managed(selectedChannel.id) ? <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
+            {isWeb && showGroups ? <UseGoodAIGroupDirectory signal={signal} onConnected={chooseChannel} /> : selectedChannel && managed(selectedChannel.id) ? <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                         <div>
                             <h2 className="text-sm font-semibold">{channelLabel(selectedChannel)}</h2>
@@ -147,9 +151,18 @@ export function ConfigChannels({ signal }: { signal: AbortSignal }) {
                     </div>
                     {selectedChannel.groups.map((group) => <section key={group.id} className="space-y-2">
                         <ul className="space-y-2 text-sm" aria-label={group.name}>
-                            {group.models.map((model) => <li key={model.name} className="break-all">{model.name}</li>)}
+                            {group.models.map((model) => <li key={model.name} className="flex items-center justify-between gap-2">
+                                <span className="min-w-0 break-all">{model.name}</span>
+                                {model.capability === "text" && <Button type="button" variant="ghost" size="xs" className="shrink-0" aria-label={`${model.name} 选择调用方式`}
+                                    onClick={(event) => setCallTarget({ channelId: selectedChannel.id, model, trigger: event.currentTarget })}>
+                                    {listCallScripts().find((script) => script.id === model.scriptId)?.name ?? "选择调用方式"}
+                                </Button>}
+                            </li>)}
                         </ul>
                     </section>)}
+                {callTarget && callTarget.channelId === selectedChannel.id && <ModelCallSelectModal model={callTarget.model} trigger={callTarget.trigger} lockCapability
+                    onSelect={(model) => void selectUseGoodAIModelScript(callTarget.channelId, model).catch(() => toast.error("调用方式未保存，请重试。", workbenchMessageOptions.error))}
+                    onClose={() => setCallTarget(null)} />}
             </div> : <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                 {selectedChannel ? <div className="settings-network generation-workspace-controls shrink-0 border-b border-(--channel-line) p-4">
                     <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">

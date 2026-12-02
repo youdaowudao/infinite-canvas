@@ -1,10 +1,12 @@
 import { USEGOODAI_API_URL, USEGOODAI_CANVAS_ORIGIN, USEGOODAI_HOME_URL, type UseGoodAIPurpose } from "@workbench/constant/usegoodai";
+import { toast } from "sonner";
+import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import {
     activateUseGoodAIAccount, cancelUseGoodAIAccountWork, connectUseGoodAI, hasUseGoodAIAccount, inspectUseGoodAIPurposes, readUseGoodAISnapshot,
     type UseGoodAIPurposeStatus, type UseGoodAIRoute,
 } from "./usegoodai";
 import { cancelUseGoodAIImport } from "./usegoodai-import";
-import { connectionVersion, groupConnectionVersion, canvasMessagePrefix as prefix, useGoodAIGroupMessage, type UseGoodAIGroup, type UseGoodAIKeyChoice } from "./usegoodai-messages";
+import { connectionVersion, groupConnectionVersion, canvasMessagePrefix as prefix, useGoodAIGroupMessage, useGoodAIAutomaticErrorText, useGoodAIErrorText, type UseGoodAIDirectory, type UseGoodAIKeyChoice, type UseGoodAIKeyMetadata } from "./usegoodai-messages";
 
 const siteOrigin = new URL(USEGOODAI_HOME_URL).origin;
 const origins = [siteOrigin, USEGOODAI_API_URL];
@@ -16,10 +18,11 @@ type Target = { window: Window; origin: string; readyId: string };
 type Identity = { accountId: string; sessionId: string; controller: AbortController };
 type View = { status: "unavailable" | "waiting" | "login" | "ready" | "storage_failed"; accountId?: string };
 type KeyOptions = { keys: UseGoodAIKeyChoice[]; canCreate: boolean };
-type Reply = UseGoodAIGroup[] | KeyOptions | undefined;
+type Reply = UseGoodAIDirectory | KeyOptions | undefined;
 type Request = {
     kind: "directory" | "group-keys" | "confirm-group";
     groupId?: string;
+    keyId?: string;
     route?: UseGoodAIRoute;
     snapshot?: string;
     finish: (result?: Reply, code?: string) => void;
@@ -27,7 +30,7 @@ type Request = {
     signal: AbortSignal;
     saving?: boolean;
 };
-type Inspection = { id: string; imageGroupId?: string; states: Record<UseGoodAIPurpose, UseGoodAIPurposeStatus>; requests: Set<string> };
+type Inspection = { id: string; imageGroupId?: string; states: Record<UseGoodAIPurpose, UseGoodAIPurposeStatus>; requests: Set<string>; completed?: boolean; failed?: boolean };
 
 let view: View = { status: "unavailable" };
 const listeners = new Set<() => void>();
@@ -42,6 +45,16 @@ let bridgeReadyTimer: ReturnType<typeof setInterval> | undefined;
 let parentWindow: Window | null = null;
 const parentOffers = new Map<string, string>();
 const retiredSessions = new Set<string>();
+const notificationPosition = { position: "top-right" as const };
+let manualNotificationId: string | undefined;
+
+function clearInspection() {
+    if (inspection) {
+        toast.dismiss(inspection.id);
+        for (const requestId of inspection.requests) toast.dismiss(requestId);
+    }
+    inspection = undefined;
+}
 
 export const getUseGoodAIBridgeView = () => view;
 export function subscribeUseGoodAIBridge(listener: () => void) {
@@ -65,12 +78,16 @@ function stopBridgeReady() {
 }
 
 function clearIdentity() {
+    toast.dismiss("usegoodai-startup");
+    if (manualNotificationId) toast.dismiss(manualNotificationId);
+    manualNotificationId = undefined;
     if (identity) {
         retiredSessions.add(identity.sessionId);
+        for (const requestId of pending.keys()) toast.dismiss(requestId);
         identity.controller.abort();
     }
     identity = undefined;
-    inspection = undefined;
+    clearInspection();
 }
 
 function offer(window: Window, origin: string, readyId: string) {
@@ -83,12 +100,12 @@ function offer(window: Window, origin: string, readyId: string) {
 
 export function openUseGoodAIBridge() {
     // 内嵌只信原父窗，主站新标签只信 opener。没有主站宿主的顶层页才挂桥。
-    if (parentWindow || bridgeFrame || window.location.origin !== USEGOODAI_CANVAS_ORIGIN) return;
+    if (window.parent !== window || window.opener || parentWindow || bridgeFrame || window.location.origin !== USEGOODAI_CANVAS_ORIGIN) return;
     const frame = document.createElement("iframe");
     frame.hidden = true;
     frame.title = "UseGoodAI 主站连接";
     frame.addEventListener("load", () => {
-        if (bridgeFrame !== frame || !frame.contentWindow) return;
+        if (window.parent !== window || window.opener || parentWindow || bridgeFrame !== frame || !frame.contentWindow) return;
         stopBridgeReady();
         const peer = frame.contentWindow;
         const readyId = crypto.randomUUID();
@@ -154,7 +171,7 @@ export function startUseGoodAIBridge(host: Window | null, onNegotiate: () => voi
     };
 }
 
-function makeRequest(kind: Request["kind"], signal: AbortSignal, fields: object = {}, metadata: Pick<Request, "groupId" | "route" | "snapshot"> = {}) {
+function makeRequest(kind: Request["kind"], signal: AbortSignal, fields: object = {}, metadata: Pick<Request, "groupId" | "keyId" | "route" | "snapshot"> = {}) {
     const to = target;
     const session = identity;
     if (!to || !session || view.status !== "ready") return Promise.reject(new Error(view.status === "login" ? "LOGIN_REQUIRED" : "HOST_UNAVAILABLE"));
@@ -171,6 +188,7 @@ function makeRequest(kind: Request["kind"], signal: AbortSignal, fields: object 
             else resolve(result);
         };
         const cancelRequest = (code: "CANCELLED" | "HOST_UNAVAILABLE") => {
+            toast.dismiss(requestId);
             if (target === to && identity === session) {
                 send(to, "cancel", requestId, { accountId: session.accountId, sessionId: session.sessionId });
             }
@@ -188,15 +206,15 @@ function makeRequest(kind: Request["kind"], signal: AbortSignal, fields: object 
     });
 }
 
-export async function requestUseGoodAIGroups(signal: AbortSignal) {
-    return await makeRequest("directory", signal) as UseGoodAIGroup[];
+export async function requestUseGoodAIDirectory(signal: AbortSignal) {
+    return await makeRequest("directory", signal) as UseGoodAIDirectory;
 }
 
 export async function requestUseGoodAIKeys(groupId: string, route: UseGoodAIRoute, signal: AbortSignal) {
     return await makeRequest("group-keys", signal, { groupId, purpose: route.purpose }, { groupId, route }) as KeyOptions;
 }
 
-export async function confirmUseGoodAIGroup(groupId: string, route: UseGoodAIRoute, choice: { keyId: string } | { create: true }, signal: AbortSignal) {
+export async function confirmUseGoodAIGroup(groupId: string, route: UseGoodAIRoute, choice: { keyId: string }, signal: AbortSignal) {
     const session = identity;
     if (!session || view.status !== "ready") throw new Error("HOST_UNAVAILABLE");
     if (!navigator.locks) throw new Error("STORAGE_FAILED");
@@ -205,6 +223,17 @@ export async function confirmUseGoodAIGroup(groupId: string, route: UseGoodAIRou
     catch { throw new Error("STORAGE_FAILED"); }
     if (identity !== session || signal.aborted) throw new Error("CANCELLED");
     await makeRequest("confirm-group", signal, { groupId, route, ...choice }, { groupId, route, snapshot });
+}
+
+export async function confirmUseGoodAIKey(key: UseGoodAIKeyMetadata, signal: AbortSignal) {
+    const session = identity;
+    if (!session || view.status !== "ready") throw new Error("HOST_UNAVAILABLE");
+    if (!navigator.locks) throw new Error("STORAGE_FAILED");
+    let snapshot: string;
+    try { snapshot = await readUseGoodAISnapshot(session.accountId, key.groupId); }
+    catch { throw new Error("STORAGE_FAILED"); }
+    if (identity !== session || signal.aborted) throw new Error("CANCELLED");
+    await makeRequest("confirm-group", signal, { keyId: key.keyId }, { groupId: key.groupId, keyId: key.keyId, snapshot });
 }
 
 async function receive({ source, origin, data }: MessageEvent, onNegotiate: () => void) {
@@ -241,6 +270,7 @@ async function receive({ source, origin, data }: MessageEvent, onNegotiate: () =
             hadAuthenticatedSession = false;
             clearIdentity();
             setView({ status: "login" });
+            toast.dismiss("usegoodai-startup");
             send(to, "identity-result", requestId, { ok: true });
             return;
         }
@@ -262,6 +292,7 @@ async function receive({ source, origin, data }: MessageEvent, onNegotiate: () =
         } catch {
             if (!guard.isCurrent()) return;
             setView({ status: "storage_failed" });
+            toast.error(`连接失败：${useGoodAIErrorText("STORAGE_FAILED")}`, { ...notificationPosition, ...workbenchMessageOptions.error, id: "usegoodai-startup" });
             send(to, "identity-result", requestId, { ok: false, code: "STORAGE_FAILED", retryable: true });
         }
         return;
@@ -274,25 +305,39 @@ async function receive({ source, origin, data }: MessageEvent, onNegotiate: () =
     const request = pending.get(requestId);
     if (type === "usegoodai:canvas:inspect") {
         if (!parentWindow || inspection?.id === requestId) return;
+        clearInspection();
         const current: Inspection = {
             id: requestId, imageGroupId: message.imageGroupId, states: { image: "unavailable", text: "unavailable" }, requests: new Set(),
         };
         inspection = current;
+        toast.dismiss("usegoodai-startup");
+        toast.info("正在连接主站…", { ...notificationPosition, ...workbenchMessageOptions.info, id: requestId });
         try {
             const states = await inspectUseGoodAIPurposes(session.accountId, message.imageGroupId, {
-                signal: session.controller.signal, isCurrent: () => active() && inspection === current,
+                signal: session.controller.signal, isCurrent: () => active() && inspection === current && !current.completed,
             });
-            if (!states || !active() || inspection !== current) return;
+            if (!states || !active() || inspection !== current || current.completed) return;
             current.states = states;
             send(to, "inspected", requestId, { ...scope, ...states });
         } catch {
-            if (active() && inspection === current) send(to, "inspected", requestId, {
-                ...scope, image: "unavailable", text: "unavailable", code: "STORAGE_FAILED",
-            });
+            if (active() && inspection === current && !current.completed) {
+                current.failed = true;
+                toast.error(`连接失败：${useGoodAIErrorText("STORAGE_FAILED")}`, { ...notificationPosition, ...workbenchMessageOptions.error, id: requestId });
+                send(to, "inspected", requestId, { ...scope, image: "unavailable", text: "unavailable", code: "STORAGE_FAILED" });
+            }
         }
+    } else if (type === "usegoodai:canvas:automatic-result") {
+        if (inspection?.id !== requestId || inspection.completed) return;
+        inspection.completed = true;
+        if (message.stage === "error") {
+            if (!inspection.failed) toast.error(`连接失败：${useGoodAIAutomaticErrorText(message.reason)}`, { ...notificationPosition, ...workbenchMessageOptions.error, id: requestId });
+        } else toast.dismiss(requestId);
     } else if (type === "usegoodai:canvas:directory-result" && request?.kind === "directory") {
-        if (new Set(message.groups.map((item) => item.groupId)).size !== message.groups.length) request.finish(undefined, "HOST_UNAVAILABLE");
-        else request.finish(message.groups);
+        if ("keys" in message) {
+            if (new Set(message.keys.map((item) => item.keyId)).size !== message.keys.length) request.finish(undefined, "HOST_UNAVAILABLE");
+            else request.finish({ keys: message.keys });
+        } else if (new Set(message.groups.map((item) => item.groupId)).size !== message.groups.length) request.finish(undefined, "HOST_UNAVAILABLE");
+        else request.finish({ groups: message.groups });
     } else if (type === "usegoodai:canvas:key-options" && request?.kind === "group-keys" && request.groupId === message.groupId) {
         if (new Set(message.keys.map((item) => item.keyId)).size !== message.keys.length || (message.canCreate && message.keys.length)) {
             request.finish(undefined, "HOST_UNAVAILABLE");
@@ -300,28 +345,44 @@ async function receive({ source, origin, data }: MessageEvent, onNegotiate: () =
     } else if (type === "usegoodai:canvas:group-error") {
         if (request && !request.saving) request.finish(undefined, message.code);
     } else if (type === "usegoodai:canvas:connect-group") {
-        const { route, groupId, groupName, apiKey, inspectionId } = message;
+        const { groupId, groupName, apiKey } = message;
+        const route = "route" in message ? message.route : undefined;
+        const inspectionId = "inspectionId" in message ? message.inspectionId : undefined;
         if (apiKey === requestId || apiKey === to.readyId || apiKey === session.sessionId) return;
         const current = inspection;
         if (inspectionId !== undefined) {
-            if (!current || current.id !== inspectionId || requestId === inspectionId || pending.has(requestId) || current.requests.has(requestId) ||
+            if (!route || !current || current.completed || current.id !== inspectionId || requestId === inspectionId || pending.has(requestId) || current.requests.has(requestId) ||
                 current.states[route.purpose] !== "never_connected") return;
             if (route.purpose === "image" ? groupId !== current.imageGroupId :
                 groupId === current.imageGroupId || route.protocol !== "responses") return;
             current.requests.add(requestId);
             current.states[route.purpose] = "unavailable";
         } else {
-            if (request?.kind !== "confirm-group" || request.saving || request.groupId !== groupId ||
-                request.route?.purpose !== route.purpose || request.route.protocol !== route.protocol || request.route.modelId !== route.modelId) return;
+            if (request?.kind !== "confirm-group" || request.saving || request.groupId !== groupId) return;
+            if ("keyId" in message) {
+                if (request.route || request.keyId !== message.keyId) return;
+            } else if (!route || request.keyId || request.route?.purpose !== route.purpose || request.route.protocol !== route.protocol || request.route.modelId !== route.modelId) return;
             request.stopWaiting();
             request.saving = true;
         }
+        if (inspectionId) toast.dismiss(inspectionId);
+        else {
+            if (manualNotificationId) toast.dismiss(manualNotificationId);
+            manualNotificationId = requestId;
+        }
+        const label = route?.purpose === "text" ? "GPT" : route?.purpose === "image" ? "画图" : "主站密钥";
+        toast.info(`正在接入 ${label}…`, { ...notificationPosition, ...workbenchMessageOptions.info, id: requestId });
         const signal = request?.signal ?? session.controller.signal;
+        const isCurrent = () => active() && (inspectionId === undefined ? pending.get(requestId) === request : inspection === current && !current?.completed);
         const code = await connectUseGoodAI({ accountId: session.accountId, groupId, groupName, apiKey, ...route }, {
             signal,
-            isCurrent: () => active() && (inspectionId === undefined ? pending.get(requestId) === request : inspection === current),
+            isCurrent,
         }, request?.snapshot);
-        if (!active()) return;
+        if (!isCurrent()) { toast.dismiss(requestId); return; }
+        if (code) {
+            if (inspectionId && current) current.failed = true;
+            toast.error(`连接失败：${useGoodAIErrorText(code)}`, { ...notificationPosition, ...workbenchMessageOptions.error, id: requestId });
+        } else toast.success(`已接入 ${label}：${groupName}`, { ...notificationPosition, ...workbenchMessageOptions.success, id: requestId });
         send(to, "group-result", requestId, { ...scope, ...(code ? { ok: false, code, retryable: code === "STORAGE_FAILED" || code === "CONNECTION_CHANGED" } : { ok: true }) });
         request?.finish(undefined, code);
     }

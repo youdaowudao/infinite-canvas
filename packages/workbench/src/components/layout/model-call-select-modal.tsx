@@ -22,13 +22,14 @@ import { ListEmpty } from "@workbench/components/ui/list-empty";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import styles from "./app-config-modal.module.css";
 
-export function ModelCallSelectModal({ model, trigger, onSelect, onClose }: { model: ChannelModel; trigger: HTMLButtonElement; onSelect: (model: ChannelModel) => void; onClose: () => void }) {
+export function ModelCallSelectModal({ model, trigger, onSelect, onClose, lockCapability = false }: { model: ChannelModel; trigger: HTMLButtonElement; onSelect: (model: ChannelModel) => void; onClose: () => void; lockCapability?: boolean }) {
     const saved = useCallScriptStore((state) => state.scripts);
     const removedBuiltinIds = useCallScriptStore((state) => state.removedBuiltinIds);
     const pluginScripts = useCallScriptStore((state) => state.pluginScripts);
     const channels = useConfigStore((state) => state.config.channels);
     const [category, setCategory] = useState<"all" | "builtin" | "plugin" | "custom">("all");
-    const [capability, setCapability] = useState<ModelCapability>(model.capability);
+    const [selectedCapability, setCapability] = useState<ModelCapability>(model.capability);
+    const capability = lockCapability ? model.capability : selectedCapability;
     const [search, setSearch] = useState("");
     const [editing, setEditing] = useState<CallScript | null>(null);
     const [transferring, setTransferring] = useState(false);
@@ -147,7 +148,7 @@ export function ModelCallSelectModal({ model, trigger, onSelect, onClose }: { mo
                             <div className="flex shrink-0 flex-wrap items-center gap-3">
                                 <div className="flex flex-wrap items-center gap-2">
                                     <span className="shrink-0 text-xs text-(--channel-secondary)">模型类型</span>
-                                    <ChannelSegments label="模型类型" options={modelCapabilities} labels={modelCapabilityLabels} value={capability} onChange={setCapability} />
+                                    {lockCapability ? <span className="text-xs">{modelCapabilityLabels[capability]}</span> : <ChannelSegments label="模型类型" options={modelCapabilities} labels={modelCapabilityLabels} value={capability} onChange={setCapability} />}
                                 </div>
                                 <ChannelSegments label="调用方式分类" options={["all", "builtin", "plugin", "custom"] as const} labels={{ all: "全部", builtin: "内置", plugin: "插件", custom: "自定义" }} value={category} onChange={setCategory} />
                                 <div className="settings-network-field flex min-w-40 flex-1 items-center gap-1">

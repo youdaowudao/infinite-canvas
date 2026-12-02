@@ -5,7 +5,7 @@ description: 主站与 Web 画布协商并连接分组的消息约定
 
 # UseGoodAI 画布分组接入
 
-以下字段是画布模拟主站使用的 v3 候选。生产启用前由两端用同一消息样例联调。线上 v2 `hello → ready → inspect → inspected → connect → result` 原样保留，供旧主站和画图组使用。
+以下为双方确认的 v3 消息约定。新画布先上线、主站随后启用密钥目录；上线窗口中画布仍能接收旧 v3 分组目录并选择已有密钥。v2 `hello → ready → inspect → inspected → connect → result` 原样保留，供旧主站和画图组使用。
 
 未协商到 v3 时，设置页仍可用「从主站导入」打开既有 v2 确认页。主站的 `manual-hello`、`manual-connect` 和 `manual-cancel` 只从该次打开的主站窗口接收。成功导入才会切换画布账号或画图分组，旧账号的记录和手工渠道继续保留。
 
@@ -25,33 +25,32 @@ description: 主站与 Web 画布协商并连接分组的消息约定
 | 画布 → 主站 | `inspected` | `image`、`text` 各自为 `restored`、`never_connected`、`disabled` 或 `unavailable`；存储失败带 `code` |
 | 主站 → 画布 | `connect-group` | `inspectionId` 指向检查的 `requestId`，另用独立的 `requestId`；传 `groupId`、`groupName`、`route`、`apiKey` |
 | 画布 → 主站 | `group-result` | `{ ok: true }` 或 `{ ok: false, code, retryable }` |
+| 主站 → 画布 | `automatic-result` | `requestId` 为检查的请求号；`stage` 为 `existing`、`done` 或 `error`，失败带白名单 `reason`，可选 `retryAfterSeconds` |
 
 主站仅对 `never_connected` 用途找 Key 或首建。直达桥只服务页内手动操作，主站打开的父窗和 opener 可以自动接入。默认接入与目录读取独立进行。
 
 ### GPT 自动接入规则
 
-1. GPT 模型由主站管理员指定。在当前用户可绑定、已启用的分组里，以该组 Key 调用 `/v1/models` 返回的模型列表为准。名单包含管理员指定的精确模型 ID 即为 GPT 分组。资格只依据这份名单。自动 GPT 分组必须与 `quick_import_image_group_id` 指定的画图组不同。
-2. 当前用户有活跃、未过期、未耗尽的 GPT Key 时，选择这些 Key 所在分组中最贵的一个。价格为指定模型的输出价乘以该用户在该组的有效倍率。同价按主站分组顺序，同组取最近使用的有效 Key，整个复用流程零写入。
-3. 所有 GPT 分组都没有有效 Key 时，在管理员设置的「画布 GPT 推荐分组」首建。推荐分组须符合第 1 条。该项仿照画图分组设置，只在自动首建时读取。未指定时选最贵的 GPT 分组。内嵌和 opener 同时触发时使用同一个操作号，只建一把。
+1. 自动 GPT 由主站管理员的有序 GPT 分组和指定文本模型决定。未指定模型时不自动接入；自动 GPT 分组必须与 `quick_import_image_group_id` 指定的画图组不同。主站复用有效 Key 或按既有自动规则首建，不额外探测模型。
+2. 画布没有可用文本关联时返回 `never_connected`，手工渠道、旧画图记录和历史自动阻断标记均不拦截文本首接。用户主动断开文本关联才保持 `disabled`。已可用连接直接恢复，不重新请求或新建密钥。
+3. 内嵌和 opener 的首次文本接入不受恢复模式阻挡；原画图恢复规则不变。文本连接实际保存成功后设为默认，保留手工渠道，用户之后可通过原下拉重新选择。
 
 主站负责选择分组和 Key，再通过既有的 `connect-group` 定向交付。画布校验账号、会话、分组和实际模型列表，保存成功后才使用该文本连接的模型作为默认。v2 入口需手动选择文本模型，画图模型名单完整保留。文本路由使用 `responses` 发起聊天。流式输出和工具调用在正式环境验收。
 
 从 v1.0.1 升级时，浏览器一次性清除指向旧受管画图组的文本偏好，保留手工渠道和已明确连接的文本分组选择。升级之后用户主动选择的文本模型按原方式保存。
 
-## 页内连接
+## 页内选择密钥
 
 | 方向 | 类型 | 额外字段 |
 | --- | --- | --- |
 | 画布 → 主站 | `directory` | 空 |
-| 主站 → 画布 | `directory-result` | `groups: [{ groupId, groupName, state, routes }]` |
-| 画布 → 主站 | `group-keys` | `groupId`、`purpose` |
-| 主站 → 画布 | `key-options` | `groupId`、`keys: [{ keyId, name, createdAt }]`、`canCreate` |
-| 画布 → 主站 | `confirm-group` | `groupId`、`route`、`keyId`，明确空组时用 `create: true` 代替 `keyId` |
-| 主站 → 画布 | `connect-group` | 沿用确认请求的 `requestId`，传相同 `groupId`、`route` 和主站复核后的 `groupName`、`apiKey` |
+| 主站 → 画布 | `directory-result` | `keys: [{ keyId, name, groupId, groupName, maskedKey }]` |
+| 画布 → 主站 | `confirm-group` | `keyId` |
+| 主站 → 画布 | `connect-group` | 沿用确认请求的 `requestId`，传 `keyId`、`groupId`、`groupName`、`apiKey`；无 `inspectionId`、无 `route` |
 | 画布 → 主站 | `cancel` | 沿用被取消请求的 `requestId` |
 | 主站 → 画布 | `group-error` | `code`，复用发起请求的 `requestId` |
 | 画布 → 主站 | `group-result` | `{ ok: true }` 或 `{ ok: false, code, retryable }` |
 
-`state` 是 `qualified`、`incompatible` 或 `unknown`。图像路由为 `{ purpose: "image", protocol: "model-list", modelId? }`。自动和页内手动文本连接均使用 `{ purpose: "text", protocol: "responses", modelId: string }`。画布要求 `modelId` 非空，并核对该模型在交付 Key 的模型名单中。
+自动图像路由仍为 `{ purpose: "image", protocol: "model-list", modelId? }`，自动文本路由为 `{ purpose: "text", protocol: "responses", modelId: string }`，模型 ID 保持非空且必须在交付名单中。手动连接只列当前账号已有的有效密钥，不受管理员推荐分组或默认模型限制、不创建 Key；主站复核后定向交付。画布核对原目录的密钥和分组，复用一次 `/v1/models` 读取，保留完整模型名单并按既有规则归类，不强制选中具体模型。
 
-目录和 Key 候选只返回元数据。回复使用发起请求的 `requestId`，每次确认仅交付一把 Key。读分组、读密钥或确认连接等候主站回复超过 30 秒时，画布发送 `cancel` 并提示重试。画布校验组、用途、协议、模型和实际来源，模型可用且 IndexedDB 提交成功才回成功。窗口关闭、账号切换、旧标签覆盖写及取消期间的迟到回包需要在联调中验证。
+目录只返回打码元数据。回复使用发起请求的 `requestId`，每次确认仅交付一把 Key。目录或确认等待主站回复超过 30 秒时，画布发送 `cancel` 并提示重试。模型名单保存成功才回成功。页面先显示，主站连接在后台运行，连接进度和结果用画布右上角通知展示。窗口关闭、账号切换、旧标签覆盖写及取消期间的迟到回包需要在联调中验证。
