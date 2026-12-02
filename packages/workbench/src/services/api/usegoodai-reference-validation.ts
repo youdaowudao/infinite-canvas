@@ -8,7 +8,11 @@ export function validateUseGoodAIReferences(spec: VideoRelaySpec, images: string
     for (const image of inline) {
         const prefix = /^data:image\/(?:png|jpeg|webp);base64,/.exec(image)?.[0];
         const data = prefix ? image.slice(prefix.length) : "";
-        if (!data || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
+        const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+        const last = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".indexOf(data.charAt(data.length - padding - 1));
+        // 主站要求规范 Base64：无空白、长度整齐，末字符中未使用的填充位必须为零。
+        if (!data || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data) || last < 0 ||
+            (padding === 1 && (last & 3) !== 0) || (padding === 2 && (last & 15) !== 0)) {
             throw new ModelExecutionError("SCRIPT_REFERENCE_IMAGE_LIMIT", "主站视频参考图仅支持 PNG、JPEG 或 WebP 的有效 Base64，请转换图片格式后重试。");
         }
     }

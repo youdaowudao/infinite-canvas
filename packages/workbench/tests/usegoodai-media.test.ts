@@ -135,3 +135,12 @@ test("无图也按规格拒绝不支持的音视频组合，图片格式无效�
     assert.throws(() => validateUseGoodAIReferences(spec, ["data:image/gif;base64,AA=="], 0, 0, options), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
     assert.throws(() => validateUseGoodAIReferences(spec, ["data:image/png;base64,???="], 0, 0, options), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
 });
+
+test("Base64 严格尾位和结尾与主站协议一致", () => {
+    for (const value of ["AB==", "AAB=", "ABC\n", "AA==\n", "AA A="]) {
+        assert.throws(() => validateUseGoodAIReferences(spec, ["data:image/png;base64," + value], 0, 0, options), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
+    }
+    for (const value of ["AA==", "AAA=", "AAAA"]) {
+        assert.doesNotThrow(() => validateUseGoodAIReferences(spec, ["data:image/png;base64," + value], 0, 0, options));
+    }
+});

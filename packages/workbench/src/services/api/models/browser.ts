@@ -94,10 +94,13 @@ export function createBrowserModels(): ModelAdapter {
         },
         async createVideoTask({ call, images, videos, audios, ...request }, options) {
             const temporaryUrls = new Map<string, Blob>();
+            let requestStarted = false;
+            let runSignal: AbortSignal | undefined;
+            const mainRelay = call.scriptId === "usegoodai-video";
             try {
                 const run = await browserRun(call, options);
+                runSignal = run.signal;
                 const host = createBrowserScriptHost(run.signal);
-                const mainRelay = run.call.scriptId === "usegoodai-video";
                 const checkCurrent = () => {
                     run.signal?.throwIfAborted();
                     const target = findModelGroup(useConfigStore.getState().config.channels, run.call.groupId);
@@ -107,7 +110,13 @@ export function createBrowserModels(): ModelAdapter {
                 };
                 if (mainRelay) {
                     const mapUrl = host.mapUrl;
-                    host.mapUrl = (url) => { checkCurrent(); return mapUrl(url); };
+                    host.mapUrl = (url) => {
+                        checkCurrent();
+                        const target = mapUrl(url);
+                        // 通用主站脚本在此映射实际提交请求，之前的取消仍是明确未发单。
+                        requestStarted = true;
+                        return target;
+                    };
                 }
                 const submission = await executeModel({ ...run, ...request, action: "video", inputs: async (signal) => {
                     const sources = await readReferences([
@@ -170,6 +179,11 @@ export function createBrowserModels(): ModelAdapter {
                 if ("id" in submission) return submission;
                 const inputBlob = submission.result.url && temporaryUrls.get(submission.result.url);
                 return inputBlob ? { result: { blob: inputBlob } } : submission;
+            } catch (error) {
+                if (mainRelay && !requestStarted && runSignal?.aborted && !options?.signal?.aborted) {
+                    throw new ModelExecutionError("SCRIPT_REFERENCE_UPLOAD_FAILED", "主站账号连接已改变，视频尚未提交，可恢复原连接后继续上传。");
+                }
+                throw error;
             } finally {
                 for (const url of temporaryUrls.keys()) URL.revokeObjectURL(url);
             }
