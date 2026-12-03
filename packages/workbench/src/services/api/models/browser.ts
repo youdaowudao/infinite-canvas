@@ -135,7 +135,7 @@ export function createBrowserModels(): ModelAdapter {
                             }
                         } catch (error) { signal?.throwIfAborted(); throw toModelError(error); }
                         const referenceImages = sources.slice(0, images.length);
-                        // 复用当前目录规格，仅校验匹配组合明确的传输上限，不因缺少目录拒绝请求。
+                        // 复核当前目录已知的组合与传输上限，不因缺少目录拒绝请求。
                         const spec = cachedUseGoodAIVideoSpec(findModelGroup(useConfigStore.getState().config.channels, run.call.groupId)?.group.models.find((item) => item.name === run.call.model));
                         validateUseGoodAIReferences(spec, referenceImages, videos?.length ?? 0, audios?.length ?? 0, request.options);
                         const local = sources.flatMap((source, index) => index >= images.length && !isPublicMediaUrl(source) ? [{ source, index }] : []);

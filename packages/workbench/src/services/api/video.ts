@@ -10,7 +10,8 @@ import { callScriptsReady } from "@workbench/stores/use-call-script-store";
 import { models } from "./models/runtime";
 import { network } from "@workbench/services/network/runtime";
 import { defaultCallScriptId } from "@workbench/lib/model-utils";
-import { readUseGoodAIVideoSpec } from "./usegoodai-video-references";
+import { cachedUseGoodAIVideoSpec, readUseGoodAIVideoSpec } from "./usegoodai-video-references";
+import { normalizeUseGoodAIVideoMode, videoCatalogMismatch } from "@workbench/lib/video-relay";
 import type { ModelRequestOptions, VideoGenerationResult, VideoGenerationTask, VideoGenerationTaskState } from "./models/types";
 import type { ReferenceImage } from "@workbench/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@workbench/types/media";
@@ -63,10 +64,10 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
     await Promise.all([callScriptsReady, channelWrites.flush()]);
     const model = config.model || config.videoModel;
     let requestConfig = resolveModelRequestConfig(config, model);
+    const item = findGroupModel(config, model)?.model;
+    let spec = cachedUseGoodAIVideoSpec(item);
     if (network.kind === "browser") {
-        const item = findGroupModel(config, model)?.model;
         if (item && (requestConfig.scriptId === "usegoodai-video" || requestConfig.scriptId === defaultCallScriptId(item.name, "video"))) {
-            let spec = item.videoSpec;
             if (!spec) {
                 try { spec = await readUseGoodAIVideoSpec(requestConfig, options?.signal); }
                 catch (error) {
@@ -82,12 +83,18 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
         throw new ModelExecutionError("MODEL_PARAMETER_INVALID", requestConfig.scriptId === "usegoodai-video" ? "主站视频接口的秒数须为正整数。" : "视频时长须为正数。");
     }
     const ratio = inferVideoRatio(config.size);
+    const resolution = normalizeVideoResolution(config.vquality);
+    const mode = requestConfig.scriptId === "usegoodai-video" ? normalizeUseGoodAIVideoMode(config.videoMode) : resolveVideoMode(config.videoMode, references.length);
+    if (requestConfig.scriptId === "usegoodai-video") {
+        const mismatch = videoCatalogMismatch(spec, resolution, duration, { images: references.length, videos: options?.videos?.length ?? 0, audios: options?.audios?.length ?? 0 }, mode);
+        if (mismatch) throw new ModelExecutionError("MODEL_PARAMETER_INVALID", mismatch);
+    }
     const result = await models.createVideoTask({
         call: requestConfig, prompt,
         images: references.map((image) => ({ url: image.url || image.dataUrl, storageKey: image.storageKey })),
         videos: options?.videos?.map((video) => ({ url: video.url, storageKey: video.storageKey })),
         audios: options?.audios?.map((audio) => ({ url: audio.url, storageKey: audio.storageKey })),
-        options: { pollIntervalMs: modelTimingMs(Number(config.videoPollSeconds) * 1000, DEFAULT_VIDEO_POLL_MS), seconds, size: normalizeVideoSize(config.size, config.vquality), resolution: normalizeVideoResolution(config.vquality), ratio: ratio === "auto" && requestConfig.scriptId !== "usegoodai-video" ? "16:9" : ratio, generateAudio: boolConfig(config.videoGenerateAudio, true), watermark: boolConfig(config.videoWatermark, false), mode: requestConfig.scriptId === "usegoodai-video" ? (config.videoMode === "frames" ? "frames" : "reference") : resolveVideoMode(config.videoMode, references.length) },
+        options: { pollIntervalMs: modelTimingMs(Number(config.videoPollSeconds) * 1000, DEFAULT_VIDEO_POLL_MS), seconds, size: normalizeVideoSize(config.size, config.vquality), resolution, ratio: ratio === "auto" && requestConfig.scriptId !== "usegoodai-video" ? "16:9" : ratio, generateAudio: boolConfig(config.videoGenerateAudio, true), watermark: boolConfig(config.videoWatermark, false), mode },
     }, options);
     const identity = { model: encodeGroupModel(requestConfig.groupId, requestConfig.model), scriptId: requestConfig.scriptId, script: requestConfig.script };
     return "id" in result ? { ...identity, id: result.id } : { ...identity, id: nanoid(), result: result.result };

@@ -5,10 +5,9 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@infin
 import { type CanvasTheme } from "@workbench/lib/canvas-theme";
 import { normalizeGenerationOptions, visibleOptions } from "@workbench/lib/generation-options";
 import { normalizeVideoSeconds, inferVideoRatio, parseAspectRatio, isVideoResolution, parseVideoResolution, readVideoDimensions, VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN, videoRatioOptions } from "@workbench/lib/media-size";
-import { cachedUseGoodAIVideoSpec } from "@workbench/services/api/usegoodai-video-references";
-import { defaultCallScriptId } from "@workbench/lib/model-utils";
+import { getUseGoodAIVideoCatalog } from "@workbench/services/api/usegoodai-video-references";
 import { OptionValueInput } from "./option-value-input";
-import { videoCatalogPrice, matchingVideoCombinations, videoCombinationsAtResolution, type VideoReferenceCounts } from "@workbench/lib/video-relay";
+import { normalizeVideoModeValue, videoCatalogMismatch, videoCatalogPrice, matchingVideoCombinations, videoCombinationsAtResolution, type VideoReferenceCounts } from "@workbench/lib/video-relay";
 import { ArrowLeftRight } from "lucide-react";
 import { findGroupModel, type AiConfig } from "@workbench/stores/use-config-store";
 
@@ -35,28 +34,35 @@ type VideoSettingsPanelProps = {
     className?: string;
 };
 
-export function VideoSettingsPanel({ config, onConfigChange, theme, references, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: VideoSettingsPanelProps) {
-    const seconds = Number(normalizeVideoSeconds(config.videoSeconds || "6"));
-    const videoMode = normalizeVideoModeValue(config.videoMode);
+function videoSettingsRelay(config: AiConfig) {
     const selectedModel = findGroupModel(config, config.model)?.model;
     const model = selectedModel?.capability === "video" ? selectedModel : findGroupModel(config, config.videoModel)?.model;
-    const spec = model && (model.scriptId === "usegoodai-video" || model.scriptId === defaultCallScriptId(model.name, "video")) ? cachedUseGoodAIVideoSpec(model) : undefined;
+    return getUseGoodAIVideoCatalog(model);
+}
+
+export function VideoSettingsPanel({ config, onConfigChange, theme, references, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: VideoSettingsPanelProps) {
+    const seconds = Number(normalizeVideoSeconds(config.videoSeconds || "6"));
+    const { spec, mainRelay } = videoSettingsRelay(config);
+    const videoMode = normalizeVideoModeValue(config.videoMode, mainRelay);
     const resolution = parseVideoResolution(config.vquality);
     const selectedRatio = inferVideoRatio(config.videoSize || "auto");
     const dimensions = readVideoDimensions(config.videoSize || "auto", resolution, selectedRatio);
     const options = normalizeGenerationOptions(config.generationOptions);
     const catalogResolutions = new Set(spec?.combinations.filter((combo) => isVideoResolution(combo.resolution)).map((combo) => parseVideoResolution(combo.resolution)) ?? []);
-    const resolutionList = [...new Map([
-        ...options.videoResolution.map((option) => ({ ...option, value: parseVideoResolution(option.value) })),
-        ...[...catalogResolutions].map((value) => ({ value, label: `${value}p` })),
-    ].map((option) => [option.value, option])).values()].sort((a, b) => Number(a.value) - Number(b.value));
+    const hasCatalog = Boolean(spec?.combinations.length);
+    const resolutionList = (hasCatalog
+        ? [...catalogResolutions].map((value) => ({ value, label: `${value}p` }))
+        : [...new Map(options.videoResolution.map((option) => [parseVideoResolution(option.value), { ...option, value: parseVideoResolution(option.value) }])).values()])
+        .sort((a, b) => Number(a.value) - Number(b.value));
     const rows = spec ? videoCombinationsAtResolution(spec, `${resolution}p`) : [];
     const durationValues = [...new Set(rows.flatMap((combo) => combo.seconds.values ?? []))].sort((a, b) => a - b);
     const ranges = rows.flatMap(({ seconds: duration }) => !duration.values?.length && duration.min !== undefined && duration.max !== undefined && duration.max >= duration.min
         ? [{ min: duration.min, max: duration.max }] : []);
-    const suggestedRanges = spec ? ranges.filter((range, index) => ranges.findIndex((other) => other.min === range.min && other.max === range.max) === index) : [videoSecondsRange];
+    const suggestedRanges = hasCatalog ? ranges.filter((range, index) => ranges.findIndex((other) => other.min === range.min && other.max === range.max) === index) : [videoSecondsRange];
+    const showSecondsInput = !hasCatalog || rows.some(({ seconds: duration }) => !duration.values?.length);
     const combinations = spec ? matchingVideoCombinations(spec, `${resolution}p`, seconds, references, videoMode) : [];
     const price = videoCatalogPrice(combinations, seconds, references, videoMode);
+    const mismatch = videoCatalogMismatch(spec, `${resolution}p`, seconds, references, videoMode);
     const ratioEntries = options.videoRatio.map((option) => ({ ...option, ...(parseAspectRatio(option.value) ?? { width: 0, height: 0 }) }));
     const ratioList = visibleOptions(ratioEntries, selectedRatio)
         .map((option) => ({ ...option, ...(parseAspectRatio(option.value) ?? { width: 0, height: 0 }) }));
@@ -79,12 +85,12 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, references, 
                             {item.label}
                         </OptionPill>
                     ))}
-                    <ResolutionInput value={resolution} theme={theme} onChange={selectResolution} />
+                    {!hasCatalog ? <ResolutionInput value={resolution} theme={theme} onChange={selectResolution} /> : null}
                 </div>
-                {spec ? <p className="text-xs" style={{ color: theme.node.muted }}>目录档位：{[...catalogResolutions].sort((a, b) => Number(a) - Number(b)).map((value) => `${value}p`).join("、")}；其他预设可自定义尝试。</p> : null}
+                {hasCatalog ? <p className="text-xs" style={{ color: theme.node.muted }}>主站目录档位 · 当前 {videoResolutionLabel(resolution)}，新规格可刷新模型列表获取。</p> : null}
             </SettingGroup>
             <SettingGroup title="尺寸" color={theme.node.muted}>
-                {spec || model?.scriptId === "usegoodai-video" ? <p className="text-xs" style={{ color: theme.node.muted }}>主站协议按清晰度与比例生成，像素宽高用于计算比例。</p> : null}
+                {mainRelay ? <p className="text-xs" style={{ color: theme.node.muted }}>主站协议按清晰度与比例生成，像素宽高用于计算比例。</p> : null}
                 <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2.5">
                     <DimensionInput prefix="W" value={dimensions.width} disabled={false} theme={theme} onChange={(value) => updateDimension("width", value, dimensions, onConfigChange)} />
                     <ArrowLeftRight className="size-4 opacity-45" aria-hidden="true" />
@@ -119,11 +125,13 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, references, 
                         <span className="text-xs tabular-nums" style={{ color: theme.node.muted }}>{min}–{max}s</span>
                         <DurationSlider seconds={Number.isFinite(seconds) ? Math.max(min, Math.min(max, Math.round(seconds))) : min} min={min} max={max} theme={theme} onChange={(value) => onConfigChange("videoSeconds", String(value))} />
                     </div>)}
-                <div className="flex items-center gap-2">
-                    <span className="flex-1 text-xs" style={{ color: theme.node.muted }}>自定义秒数</span>
-                    <SecondsInput value={seconds} integer={model?.scriptId === "usegoodai-video" || Boolean(spec)} theme={theme} onCommit={(value) => onConfigChange("videoSeconds", String(value))} />
+                {showSecondsInput ? <div className="flex items-center gap-2">
+                    <span className="flex-1 text-xs" style={{ color: theme.node.muted }}>{hasCatalog && ranges.length ? "精确秒数" : "自定义秒数"}</span>
+                    <SecondsInput value={seconds} integer={mainRelay} theme={theme} onCommit={(value) => onConfigChange("videoSeconds", String(value))} />
                     <span className="text-sm" style={{ color: theme.node.muted }}>s</span>
-                </div>            </SettingGroup>
+                </div> : <p className="text-xs" style={{ color: theme.node.muted }}>当前 {videoSecondsLabel(config.videoSeconds)}</p>}
+                {mismatch ? <p role="status" className="text-xs font-medium" style={{ color: theme.node.text }}>{mismatch}</p> : null}
+            </SettingGroup>
             <SettingGroup title="模式" color={theme.node.muted}>
                 <div className="grid grid-cols-2 gap-2.5">
                     {videoModeOptions.map((item) => (
@@ -133,13 +141,13 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, references, 
                     ))}
                 </div>
             </SettingGroup>
-            {spec ? <div className="space-y-1 border-t pt-3 text-xs" style={{ borderColor: theme.node.stroke, color: theme.node.muted }}>
+            {!mismatch && mainRelay ? <div className="space-y-1 border-t pt-3 text-xs" style={{ borderColor: theme.node.stroke, color: theme.node.muted }}>
                 {price ? <>
                     <div className="flex items-center justify-between gap-2">
                         <span>预估费用</span><span className="text-sm font-medium tabular-nums" style={{ color: theme.node.text }}>{Number(price.total.toPrecision(15))}</span>
                     </div>
                     <div className="text-right">目录金额 {price.amount}/{price.unit === "per_output_second" ? "输出秒" : "条"} · 以主站实际计费为准</div>
-                </> : <span>{combinations.length ? "目录未提供可确定的当前费用，可刷新模型列表。" : "目录未列出当前组合，可提交尝试，费用以主站为准。"}</span>}
+                </> : <span>{hasCatalog ? "目录暂未提供可确定的当前费用，可刷新模型列表；费用以主站为准。" : "暂未取得规格目录，可自定义尝试；实际支持与费用以主站为准。"}</span>}
             </div> : null}
         </div>
     );
@@ -159,12 +167,8 @@ export function videoSecondsLabel(value: string) {
     return `${value || "6"}s`;
 }
 
-export function videoModeLabel(value: string) {
-    return ({ "frames": "首尾帧模式", "reference": "全能参考模式" } as Record<string, string>)[normalizeVideoModeValue(value)];
-}
-
-export function normalizeVideoModeValue(value: string | undefined) {
-    return value === "reference" ? "reference" : "frames";
+export function videoModeLabel(config: AiConfig) {
+    return ({ "frames": "首尾帧模式", "reference": "全能参考模式" } as Record<string, string>)[normalizeVideoModeValue(config.videoMode, videoSettingsRelay(config).mainRelay)];
 }
 
 function updateDimension(key: "width" | "height", value: number | null, dimensions: { width: number; height: number }, onConfigChange: VideoSettingsPanelProps["onConfigChange"]) {

@@ -2,7 +2,7 @@ import type { VideoRelaySpec } from "@infinite-canvas/shared/channels";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import type { VideoModelRequest } from "@infinite-canvas/shared/model-execution";
 import { getDataUrlByteSize } from "../../lib/image-utils";
-import { matchingVideoCombinations, videoCombinationHasSeconds, videoCombinationMatchesReferences } from "../../lib/video-relay";
+import { matchingVideoCombinations, videoCatalogMismatch, videoCombinationHasSeconds, videoCombinationMatchesReferences } from "../../lib/video-relay";
 
 export function validateUseGoodAIReferences(spec: VideoRelaySpec | undefined, images: string[], videoCount: number, audioCount: number, options: VideoModelRequest["options"]) {
     const inline = images.filter((image) => image.startsWith("data:"));
@@ -21,8 +21,10 @@ export function validateUseGoodAIReferences(spec: VideoRelaySpec | undefined, im
     const total = sizes.reduce((sum, value) => sum + value, 0);
     if (!spec) return;
     const counts = { images: images.length, videos: videoCount, audios: audioCount };
+    const mismatch = videoCatalogMismatch(spec, options.resolution, Number(options.seconds), counts, options.mode);
+    if (mismatch) throw new ModelExecutionError("MODEL_PARAMETER_INVALID", mismatch);
     const possible = matchingVideoCombinations(spec, options.resolution, Number(options.seconds), counts, options.mode);
-    // 未列出的组合由主站裁决；只有已匹配组合明确声明的传输上限用于避免无效大请求。
+    // 未声明的字段由主站裁决；只有已匹配组合明确声明的传输上限用于避免无效大请求。
     if (!possible.length || !inline.length || possible.some((combo) => videoCombinationHasSeconds(combo, Number(options.seconds)) !== true || videoCombinationMatchesReferences(combo, counts, options.mode) !== true)) return;
     if (possible.some(({ references }) => references.allow_image_base64 !== false &&
         sizes.every((size) => size > 0 && (references.image_base64_max_bytes === undefined || size <= references.image_base64_max_bytes)) &&

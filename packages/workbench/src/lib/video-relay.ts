@@ -3,6 +3,14 @@ import type { VideoRelaySpec } from "@infinite-canvas/shared/channels";
 export type VideoReferenceCounts = { images: number; videos: number; audios: number };
 type Combination = VideoRelaySpec["combinations"][number];
 
+export function normalizeUseGoodAIVideoMode(value: string | undefined): "frames" | "reference" {
+    return value === "frames" ? "frames" : "reference";
+}
+
+export function normalizeVideoModeValue(value: string | undefined, mainRelay = false): "frames" | "reference" {
+    return mainRelay ? normalizeUseGoodAIVideoMode(value) : value === "reference" ? "reference" : "frames";
+}
+
 export function videoCombinationsAtResolution(spec: VideoRelaySpec, resolution: string) {
     return spec.combinations.filter((combo) => combo.resolution.toLowerCase() === resolution.toLowerCase());
 }
@@ -40,6 +48,22 @@ export function videoCombinationMatchesReferences(combo: Combination, { images, 
 export function matchingVideoCombinations(spec: VideoRelaySpec, resolution: string, seconds: number, references?: VideoReferenceCounts, mode = "reference") {
     return videoCombinationsAtResolution(spec, resolution).filter((combo) =>
         videoCombinationHasSeconds(combo, seconds) !== false && (!references || videoCombinationMatchesReferences(combo, references, mode) !== false));
+}
+
+/** 只拒绝目录明确排除的组合；缺失目录或字段不等于不支持。 */
+export function videoCatalogMismatch(spec: VideoRelaySpec | undefined, resolution: string, seconds: number, references?: VideoReferenceCounts, mode = "reference") {
+    if (!spec?.combinations.length) return;
+    const rows = videoCombinationsAtResolution(spec, resolution);
+    const advice = "请调整规格或刷新模型列表后重试，本次未提交。";
+    if (!Number.isInteger(seconds) || seconds <= 0) return `主站视频秒数须为正整数。${advice}`;
+    if (!rows.length) return `当前主站目录未开放 ${resolution}，可选 ${[...new Set(spec.combinations.map((combo) => combo.resolution))].join("、")}。${advice}`;
+    if (rows.every((combo) => videoCombinationHasSeconds(combo, seconds) === false)) {
+        const choices = [...new Set(rows.map(({ seconds: duration }) => duration.values?.length ? duration.values.join("、")
+            : duration.min !== undefined && duration.max !== undefined ? `${duration.min}–${duration.max}`
+                : duration.min !== undefined ? `至少 ${duration.min}` : `最多 ${duration.max}`))];
+        return `当前主站目录未开放 ${resolution} 的 ${seconds} 秒，可选 ${choices.join("；")} 秒。${advice}`;
+    }
+    if (references && !matchingVideoCombinations(spec, resolution, seconds, references, mode).length) return `当前主站目录未开放 ${resolution}、${seconds} 秒与所选参考素材的组合。${advice}`;
 }
 
 export function videoCatalogPrice(combinations: Combination[], seconds: number, references?: VideoReferenceCounts, mode = "reference") {

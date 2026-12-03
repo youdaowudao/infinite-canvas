@@ -4,12 +4,22 @@ import type { ModelCall } from "@infinite-canvas/shared/model-execution";
 import { channels } from "../channels/runtime";
 import { assertUseGoodAIConnection, getUseGoodAIAccountSignal } from "../channels/usegoodai";
 import { isUseGoodAIManagedId } from "../../constant/usegoodai";
+import { defaultCallScriptId } from "../../lib/model-utils";
 import { findModelGroup, useConfigStore } from "../../stores/use-config-store";
+import { network } from "../network/runtime";
 
 const recoveredSpecs = new WeakMap<ChannelModel, VideoRelaySpec | null>();
 
 export function cachedUseGoodAIVideoSpec(model: ChannelModel | undefined) {
     return model?.videoSpec ?? (model ? recoveredSpecs.get(model) ?? undefined : undefined);
+}
+
+/** 与实际调用路由一致：仅主站脚本或浏览器可恢复到主站的默认脚本使用目录。 */
+export function getUseGoodAIVideoCatalog(model: ChannelModel | undefined) {
+    const defaultScript = model && defaultCallScriptId(model.name, "video");
+    const script = model?.scriptId ?? defaultScript;
+    const spec = script === "usegoodai-video" || (network?.kind === "browser" && script === defaultScript) ? cachedUseGoodAIVideoSpec(model) : undefined;
+    return { spec, mainRelay: script === "usegoodai-video" || Boolean(spec) };
 }
 
 /** 连接时优先复用同一次模型目录，旧连接没有规格时才单独拉取一次。 */

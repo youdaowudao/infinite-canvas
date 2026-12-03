@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { uploadUseGoodAIReferences } from "../src/services/api/usegoodai-media";
 import { validateUseGoodAIReferences } from "../src/services/api/usegoodai-reference-validation";
-import { matchingVideoCombinations, videoCatalogPrice } from "../src/lib/video-relay";
+import { matchingVideoCombinations, normalizeUseGoodAIVideoMode, normalizeVideoModeValue, videoCatalogMismatch, videoCatalogPrice } from "../src/lib/video-relay";
 import { videoRelaySpecSchema } from "@infinite-canvas/shared/channels";
 import type { VideoRelaySpec } from "@infinite-canvas/shared/channels";
 import type { VideoModelRequest } from "@infinite-canvas/shared/model-execution";
@@ -79,7 +79,7 @@ test("参考图按所选规格校验真实解码字节，不能混用另一档�
     assert.throws(() => validateUseGoodAIReferences(spec, [inline(4), inline(3)], 0, 0, options), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
     assert.doesNotThrow(() => validateUseGoodAIReferences(spec, [inline(5)], 0, 0, { ...options, resolution: "480p" }));
     assert.equal(matchingVideoCombinations(spec, "720p", 6, { images: 2, videos: 1, audios: 1 }).length, 0);
-    assert.doesNotThrow(() => validateUseGoodAIReferences(spec, [inline(1), inline(1)], 1, 1, options));
+    assert.throws(() => validateUseGoodAIReferences(spec, [inline(1), inline(1)], 1, 1, options), { code: "MODEL_PARAMETER_INVALID" });
 });
 
 
@@ -129,12 +129,12 @@ test("仅续领明确未见且授权已过期的原素材", async (t) => {
 test("普通参考图可用不等于开放首尾帧", () => {
     const explicit = { ...spec, combinations: spec.combinations.map((combo) => ({ ...combo, references: { ...combo.references, allow_first_frame: false } })) };
     assert.equal(matchingVideoCombinations(explicit, "720p", 6, { images: 1, videos: 0, audios: 0 }, "frames").length, 0);
-    assert.doesNotThrow(() => validateUseGoodAIReferences(explicit, [inline(1)], 0, 0, { ...options, mode: "frames" }));
+    assert.throws(() => validateUseGoodAIReferences(explicit, [inline(1)], 0, 0, { ...options, mode: "frames" }), { code: "MODEL_PARAMETER_INVALID" });
 });
 
 test("无图也按同一规格匹配参考音视频组合，图片格式错误不得上传", () => {
     assert.doesNotThrow(() => validateUseGoodAIReferences(spec, [], 0, 1, options));
-    assert.doesNotThrow(() => validateUseGoodAIReferences(spec, [], 2, 0, options));
+    assert.throws(() => validateUseGoodAIReferences(spec, [], 2, 0, options), { code: "MODEL_PARAMETER_INVALID" });
     assert.equal(matchingVideoCombinations(spec, "720p", 6, { images: 0, videos: 2, audios: 0 }).length, 0);
     assert.doesNotThrow(() => validateUseGoodAIReferences(spec, [], 1, 1, options));
     assert.throws(() => validateUseGoodAIReferences(spec, ["data:image/gif;base64,AA=="], 0, 0, options), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
@@ -169,4 +169,35 @@ test("目录保留组合报价与扩展字段，按完整组合计价且不混�
     const noRefs = { images: 0, videos: 0, audios: 0 };
     assert.equal(videoCatalogPrice(matchingVideoCombinations(ambiguous, "720p", 3, noRefs), 3, noRefs), undefined);
     assert.equal(videoCatalogPrice(matchingVideoCombinations(catalog, "720p", 3, { images: 1, videos: 0, audios: 0 }, "frames"), 3, { images: 1, videos: 0, audios: 0 }, "frames"), undefined);
+});
+
+test("目录约束已声明的完整与部分规格，未声明的能力可尝试且不换档", () => {
+    const noRefs = { images: 0, videos: 0, audios: 0 };
+    const catalog = (seconds: VideoRelaySpec["combinations"][number]["seconds"]): VideoRelaySpec => ({
+        protocol: "openai_video_relay", combinations: [{ resolution: "720p", seconds, references: {} }],
+    });
+    const continuous = catalog({ min: 1, max: 15 });
+    const discrete = catalog({ values: [10, 20, 30, 40, 50, 60] });
+    for (const seconds of [1, 3, 15]) assert.equal(videoCatalogMismatch(continuous, "720p", seconds, noRefs), undefined);
+    for (const seconds of [10, 20, 30, 40, 50, 60]) assert.equal(videoCatalogMismatch(discrete, "720p", seconds, noRefs), undefined);
+    for (const [s, seconds] of [[continuous, 100], [continuous, 17], [discrete, 15], [discrete, 100]] as const) {
+        assert.match(videoCatalogMismatch(s, "720p", seconds, noRefs)!, /未开放.*秒.*本次未提交/);
+        assert.throws(() => validateUseGoodAIReferences(s, [], 0, 0, { ...options, seconds: String(seconds) }), { code: "MODEL_PARAMETER_INVALID" });
+    }
+    assert.match(videoCatalogMismatch(discrete, "1080p", 40, noRefs)!, /未开放 1080p/);
+    for (const seconds of [{}, { min: 1 }, { values: [] }]) assert.equal(videoCatalogMismatch(catalog(seconds), "720p", 100, noRefs), undefined);
+    assert.match(videoCatalogMismatch(catalog({ max: 15 }), "720p", 100, noRefs)!, /100 秒/);
+    assert.equal(videoCatalogMismatch(undefined, "1440p", 100, noRefs), undefined);
+    assert.equal(videoCatalogMismatch({ ...discrete, combinations: [] }, "1440p", 100, noRefs), undefined);
+    const refreshed = catalog({ values: [10, 20, 30, 40, 50, 60, 100] });
+    assert.equal(videoCatalogMismatch(refreshed, "720p", 100, noRefs), undefined);
+    assert.doesNotThrow(() => validateUseGoodAIReferences(refreshed, [], 0, 0, { ...options, seconds: "100" }));
+    assert.equal(normalizeUseGoodAIVideoMode("auto"), "reference");
+    assert.equal(normalizeUseGoodAIVideoMode("frames"), "frames");
+    assert.equal(normalizeVideoModeValue("auto", true), "reference");
+    assert.equal(normalizeVideoModeValue("auto", false), "frames");
+    const images = { images: 3, videos: 0, audios: 0 };
+    const threeImages = { ...continuous, combinations: continuous.combinations.map((combo) => ({ ...combo, references: { max_images: 3 } })) };
+    assert.equal(videoCatalogMismatch(threeImages, "720p", 3, images, normalizeUseGoodAIVideoMode("auto")), undefined);
+    assert.match(videoCatalogMismatch(threeImages, "720p", 3, images, normalizeUseGoodAIVideoMode("frames"))!, /参考素材/);
 });

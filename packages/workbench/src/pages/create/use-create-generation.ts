@@ -11,9 +11,11 @@ import type { VideoGenerationResult, VideoGenerationTask } from "@workbench/serv
 import { storage } from "@workbench/services/storage/runtime";
 import { hasUnverifiedVideoTask, submittingRecords, updateGenerationRecord } from "@workbench/services/generation-records";
 import { registerMediaAsset } from "@workbench/stores/use-asset-store";
-import { boolConfig, channelWrites, getModelConfigIssue, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
+import { boolConfig, channelWrites, findGroupModel, getModelConfigIssue, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
 import { readGenerationCount } from "@workbench/lib/generation-options";
 import { normalizeVideoSeconds } from "@workbench/lib/media-size";
+import { normalizeVideoModeValue } from "@workbench/lib/video-relay";
+import { getUseGoodAIVideoCatalog } from "@workbench/services/api/usegoodai-video-references";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import type { ReferenceImage } from "@workbench/types/image";
 import { buildAudioLog, buildImageLog, buildVideoLog, serializeLog, type AudioLog, type CreateLog, type ImageLog, type VideoLog } from "@workbench/services/create/logs";
@@ -42,6 +44,7 @@ function applyImageOutcome(log: ImageLog, slotId: string, outcome: ImageOutcome,
 }
 
 function buildVideoConfig(config: AiConfig, model: string): AiConfig {
+    const { mainRelay } = getUseGoodAIVideoCatalog(findGroupModel(config, model)?.model);
     return {
         ...config, model, videoModel: model,
         size: config.size || "auto",
@@ -49,7 +52,7 @@ function buildVideoConfig(config: AiConfig, model: string): AiConfig {
         vquality: config.vquality,
         videoGenerateAudio: String(boolConfig(config.videoGenerateAudio, true)),
         videoWatermark: String(boolConfig(config.videoWatermark, false)),
-        videoMode: config.videoMode === "reference" ? "reference" : "frames",
+        videoMode: normalizeVideoModeValue(config.videoMode, mainRelay),
     };
 }
 
