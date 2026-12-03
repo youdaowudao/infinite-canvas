@@ -1,12 +1,12 @@
 import { network } from "@workbench/services/network/runtime";
-import { useGoodAIModelRequestUrl } from "@workbench/constant/usegoodai";
+import { isUseGoodAIManagedId, isUseGoodAIModelUrl, useGoodAIModelRequestUrl } from "@workbench/constant/usegoodai";
 import { modelCapabilityLabels } from "@workbench/constant/labels";
 import { runScript, type ScriptHost } from "@infinite-canvas/model-runtime/script";
 import { assertCallScript, toModelError } from "@infinite-canvas/model-runtime/execute";
 import { createCallScriptSource } from "@infinite-canvas/model-runtime/call-scripts/template";
 import { useCallScriptStore } from "@workbench/stores/use-call-script-store";
 import { normalizeLocalProxyUrl, useConfigStore } from "@workbench/stores/use-config-store";
-import { assertUseGoodAIConnection } from "@workbench/services/channels/usegoodai";
+import { assertUseGoodAIConnection, markUseGoodAIKeyInvalid } from "@workbench/services/channels/usegoodai";
 
 import type { ModelCapability } from "@infinite-canvas/shared/models";
 import type { ModelCall, ModelExecutionConfig } from "@infinite-canvas/shared/model-execution";
@@ -55,8 +55,25 @@ export async function runModelCall<T = unknown>(args: RunPluginArgs & { config: 
     return result;
 }
 
+/** 网关自身鉴权拒绝为 HTTP 401 + 顶层 INVALID_API_KEY；嵌套上游 error.code 不等于本 Key 无效。 */
+export async function observeUseGoodAIKeyError(config: ModelExecutionConfig, url: string, status: number, headers: unknown, data: unknown, signal?: AbortSignal) {
+    if (signal?.aborted || status !== 401 || !config.groupId || !isUseGoodAIManagedId(config.groupId) || !isUseGoodAIModelUrl(url)) return;
+    try {
+        const values = new Headers(headers as HeadersInit);
+        const key = values.get("authorization")?.match(/^Bearer (.+)$/i)?.[1] ?? values.get("x-api-key") ?? values.get("x-goog-api-key");
+        if (!key || key !== config.apiKey) return;
+        if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) data = new TextDecoder().decode(data);
+        if (typeof data === "string") { try { data = JSON.parse(data); } catch { return; } }
+        const code = data && typeof data === "object" && "code" in data && data.code;
+        if (typeof code === "string" && code.toLowerCase() === "invalid_api_key") await markUseGoodAIKeyInvalid(config.groupId, key);
+    } catch {
+        // 不替换原模型错误，不输出凭据，不重试生成。
+        console.warn("[models] invalid connection status could not be saved");
+    }
+}
+
 /** 浏览器读取素材、上传公开链接和识别本地代理的方式。 */
-export function createBrowserScriptHost(signal?: AbortSignal): ScriptHost {
+export function createBrowserScriptHost(signal?: AbortSignal, config?: ModelExecutionConfig): ScriptHost {
     const toBlob = async (source: string | Blob) => {
         if (source instanceof Blob) return source;
         try {
@@ -71,6 +88,7 @@ export function createBrowserScriptHost(signal?: AbortSignal): ScriptHost {
     };
     return {
         mapUrl: network.kind === "browser" ? useGoodAIModelRequestUrl : network.url,
+        onHttpError: network.kind === "browser" && config ? (url, status, headers, data) => observeUseGoodAIKeyError(config, url, status, headers, data, signal) : undefined,
         toBlob,
         toDataUrl: async (source) => {
             if (typeof source === "string" && source.startsWith("data:")) return source;
@@ -102,7 +120,7 @@ export function createBrowserScriptHost(signal?: AbortSignal): ScriptHost {
  * 脚本只定义 main(params)，参数与工具通过一个对象提供，不注入零散变量。
  */
 export async function runModelPlugin<T = unknown>(args: RunPluginArgs): Promise<T> {
-    const host = createBrowserScriptHost(args.signal);
+    const host = createBrowserScriptHost(args.signal, args.config);
     try {
         if (network.kind === "browser") await assertUseGoodAIConnection(args.config);
         return await runScript<T>(args, {

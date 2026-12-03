@@ -417,7 +417,7 @@ export function showUseGoodAIChannels(account?: UseGoodAIAccount, { allowAutomat
         const activeTextPreferenceRevision = account?.textPreferenceRevision;
         const textModel = state.textModelPreferenceRevision === activeTextPreferenceRevision ? state.textModelPreference : "";
         const config = { ...state.config, textModel };
-        const managed = (account?.channels ?? []).map((channel) => ({
+        const managed = (account?.channels ?? []).filter((channel) => !account?.invalidChannelIds?.includes(channel.id)).map((channel) => ({
             ...channel, groups: channel.groups.map((group) => ({ ...group, models: group.models.map(normalizeUseGoodAIModel) })),
         }));
         for (const key of ["imageModel", "videoModel", "textModel", "audioModel"] as const) {

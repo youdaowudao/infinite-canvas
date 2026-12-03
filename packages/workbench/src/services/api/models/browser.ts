@@ -5,7 +5,7 @@ import { isPublicMediaUrl } from "@infinite-canvas/model-runtime/object-storage"
 import { executeModel, toModelError } from "@infinite-canvas/model-runtime/execute";
 import type { ModelCall } from "@infinite-canvas/shared/model-execution";
 import { useCallScriptStore } from "@workbench/stores/use-call-script-store";
-import { createBrowserScriptHost } from "../model-plugin";
+import { createBrowserScriptHost, observeUseGoodAIKeyError } from "../model-plugin";
 import type { ModelAdapter, ModelRequestOptions } from "./types";
 import { observeModels } from "./observe";
 import { ModelExecutionError, modelErrorMessages, type ModelMediaInput } from "@infinite-canvas/shared/model-http";
@@ -68,7 +68,14 @@ export function createBrowserModels(): ModelAdapter {
             await assertUseGoodAIConnection(config);
             signal?.throwIfAborted();
             const target = useGoodAIModelRequestUrl(url);
-            try { return await fetch(target, { ...init, signal }); }
+            try {
+                const response = await fetch(target, { ...init, signal });
+                if (response.status === 401 && response.headers.get("content-type")?.includes("json")) {
+                    const data = await response.clone().json().catch(() => undefined);
+                    await observeUseGoodAIKeyError(config, response.url || target, response.status, init?.headers, data, signal);
+                }
+                return response;
+            }
             catch (error) {
                 if (signal?.aborted) throw error;
                 throw new Error("TEXT_NETWORK_FAILED", { cause: error });
@@ -78,7 +85,7 @@ export function createBrowserModels(): ModelAdapter {
             const run = await browserRun(call, options);
             return executeModel({ ...run, ...request, action: "image", inputs: async (signal) => ({
                 images: await readReferences(images.map((media) => ({ media, kind: "image" as const })), signal),
-            }) }, createBrowserScriptHost(run.signal));
+            }) }, createBrowserScriptHost(run.signal, run.config));
         },
         async generateText({ call, messages }, { signal, onEvent }) {
             const run = await browserRun(call, { signal });
@@ -86,11 +93,11 @@ export function createBrowserModels(): ModelAdapter {
                 const images = await readReferences(messages.flatMap((message) => typeof message.content === "string" ? [] : message.content.flatMap((part) => part.type === "image_url" ? [{ media: part.image_url, kind: "image" as const }] : [])), signal);
                 let index = 0;
                 return { messages: messages.map((message) => typeof message.content === "string" ? message : { ...message, content: message.content.map((part) => part.type === "image_url" ? { ...part, image_url: { url: images[index++] } } : part) }) };
-            } }, createBrowserScriptHost(run.signal));
+            } }, createBrowserScriptHost(run.signal, run.config));
         },
         async generateAudio({ call, ...request }, options) {
             const run = await browserRun(call, options);
-            return executeModel({ ...run, ...request, action: "audio" }, createBrowserScriptHost(run.signal));
+            return executeModel({ ...run, ...request, action: "audio" }, createBrowserScriptHost(run.signal, run.config));
         },
         async createVideoTask({ call, images, videos, audios, ...request }, options) {
             const temporaryUrls = new Map<string, Blob>();
@@ -100,7 +107,7 @@ export function createBrowserModels(): ModelAdapter {
             try {
                 const run = await browserRun(call, options);
                 runSignal = run.signal;
-                const host = createBrowserScriptHost(run.signal);
+                const host = createBrowserScriptHost(run.signal, run.config);
                 const checkCurrent = () => {
                     run.signal?.throwIfAborted();
                     const target = findModelGroup(useConfigStore.getState().config.channels, run.call.groupId);
@@ -190,7 +197,7 @@ export function createBrowserModels(): ModelAdapter {
         },
         async queryVideoTask({ call, taskId }, options) {
             const run = await browserRun(call, options);
-            const state = await executeModel({ ...run, action: "video-query", taskId }, createBrowserScriptHost(run.signal));
+            const state = await executeModel({ ...run, action: "video-query", taskId }, createBrowserScriptHost(run.signal, run.config));
             return state.status === "failed" ? { status: "failed", error: state.message ?? modelErrorMessages.MODEL_TASK_FAILED } : state;
         },
     });

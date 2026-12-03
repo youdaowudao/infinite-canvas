@@ -49,6 +49,8 @@ export type ScriptHost = {
     runTextAgent?: (protocol: string, settings?: Record<string, unknown>) => Promise<unknown>;
     /** 请求地址是否经过本地代理，用于提示代理无法连接。 */
     proxied?: (url: string) => boolean;
+    /** 浏览器可在真实 HTTP 失败、错误映射前核对本网关拒绝的凭据。 */
+    onHttpError?: (url: string, status: number, headers: unknown, data: unknown) => Promise<void>;
 };
 
 export function buildModelApiUrl(baseUrl: string, path: string) {
@@ -105,18 +107,19 @@ function traceHeaders(headers: unknown) {
     return Object.fromEntries(Object.entries({ ...(headers as Record<string, unknown>) }).map(([name, value]) => [name, secretName.test(name) ? "***" : String(value)]));
 }
 
-async function traceRequest(request: AxiosRequestConfig, onUpstream: RequestOptions["onUpstream"], redact = false) {
-    if (!onUpstream) return axios.request(request);
-    const entry: ModelCallUpstream = { method: (request.method || "get").toUpperCase(), url: traceUrl(axios.getUri(request)), headers: traceHeaders(request.headers), body: traceValue(request.data, redact) };
+async function traceRequest(request: AxiosRequestConfig, onUpstream: RequestOptions["onUpstream"], redact = false, onHttpError?: ScriptHost["onHttpError"]) {
+    const entry: ModelCallUpstream | undefined = onUpstream && { method: (request.method || "get").toUpperCase(), url: traceUrl(axios.getUri(request)), headers: traceHeaders(request.headers), body: traceValue(request.data, redact) };
     let response: AxiosResponse;
     try {
         response = await axios.request(request);
     } catch (error) {
         const failed = axios.isAxiosError(error) ? error.response : undefined;
-        onUpstream({ ...entry, status: failed?.status, response: traceValue(failed?.data, redact), error: redact ? redactReferenceLinks(error instanceof Error ? error.message : String(error)) : error instanceof Error ? error.message : String(error) });
+        if (failed && onHttpError) await onHttpError(failed.request?.responseURL || axios.getUri(failed.config), failed.status, failed.config.headers, failed.data);
+        if (entry) onUpstream?.({ ...entry, status: failed?.status, response: traceValue(failed?.data, redact), error: redact ? redactReferenceLinks(error instanceof Error ? error.message : String(error)) : error instanceof Error ? error.message : String(error) });
         throw error;
     }
-    onUpstream({ ...entry, status: response.status, response: traceValue(response.data, redact) });
+    if (response.status >= 400 && onHttpError) await onHttpError(response.request?.responseURL || axios.getUri(response.config), response.status, response.config.headers, response.data);
+    if (entry) onUpstream?.({ ...entry, status: response.status, response: traceValue(response.data, redact) });
     return response;
 }
 
@@ -137,7 +140,7 @@ function createPluginHttp(config: ModelExecutionConfig, host: ScriptHost, option
             responseType: opts?.responseType === "blob" ? "arraybuffer" : opts?.responseType || "json",
             signal: options?.signal,
             timeout: options?.timeout,
-        }, options?.onUpstream, options?.redactReferenceLinks);
+        }, options?.onUpstream, options?.redactReferenceLinks, host.onHttpError);
         if (response.data?.error) throw new axios.AxiosError("Model request failed", undefined, response.config, response.request, response);
         return opts?.responseType === "blob" && !(response.data instanceof Blob) ? new Blob([response.data], { type: response.headers["content-type"] as string }) : response.data;
     };
@@ -152,7 +155,7 @@ function createPluginHttp(config: ModelExecutionConfig, host: ScriptHost, option
 function createPluginRequest(config: ModelExecutionConfig, host: ScriptHost, options?: RequestOptions) {
     return async (requestConfig: AxiosRequestConfig & { url: string }) => {
         const url = /^https?:/i.test(requestConfig.url) ? requestConfig.url : config.baseUrl.replace(/\/+$/, "") + "/" + requestConfig.url.replace(/^\//, "");
-        const response = await traceRequest({ timeout: options?.timeout, ...requestConfig, responseType: requestConfig.responseType === "blob" ? "arraybuffer" : requestConfig.responseType, url: host.mapUrl(url), signal: options?.signal }, options?.onUpstream, options?.redactReferenceLinks);
+        const response = await traceRequest({ timeout: options?.timeout, ...requestConfig, responseType: requestConfig.responseType === "blob" ? "arraybuffer" : requestConfig.responseType, url: host.mapUrl(url), signal: options?.signal }, options?.onUpstream, options?.redactReferenceLinks, host.onHttpError);
         if (response.data?.error) throw new axios.AxiosError("Model request failed", undefined, response.config, response.request, response);
         return requestConfig.responseType === "blob" && !(response.data instanceof Blob) ? new Blob([response.data], { type: response.headers["content-type"] as string }) : response.data;
     };
@@ -173,6 +176,7 @@ async function streamModelEvents(config: ModelExecutionConfig, host: ScriptHost,
     }
     if (!response.ok) {
         const data = response.headers.get("content-type")?.includes("json") ? await response.json() : undefined;
+        await host.onHttpError?.(response.url || host.mapUrl(url), response.status, headers, data);
         onUpstream?.({ ...entry, status: response.status, response: traceValue(data) });
         throw new Error("Stream request failed", { cause: { status: response.status, data } });
     }
