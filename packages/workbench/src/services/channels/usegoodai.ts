@@ -18,6 +18,9 @@ let activeAccount: string | undefined;
 let legacyHost = false;
 let modelAuthority = new AbortController();
 let visibilityRevision = 0;
+// 本次页面已发起连接的分组由原连接流程获取目录，后台同步不与其竞争。
+const connectionCatalogIds = new Set<string>();
+const catalogMaintenance = new AbortController();
 
 export type UseGoodAIScope = { accountId: string; groupId: string };
 export type UseGoodAIKey = UseGoodAIScope & { apiKey: string };
@@ -60,12 +63,12 @@ export function cancelUseGoodAIAccountWork() {
     modelAuthority = new AbortController();
 }
 
-async function reloadManagedChannels() {
+async function reloadManagedChannels(isCurrent = () => true) {
     const id = activeAccount;
     if (!id) return;
     const revision = visibilityRevision;
     const account = await readUseGoodAIAccount(id);
-    if (activeAccount === id && revision === visibilityRevision) setVisible(account);
+    if (activeAccount === id && revision === visibilityRevision && isCurrent()) setVisible(account);
 }
 
 export async function watchUseGoodAIConnection(attached: boolean) {
@@ -85,6 +88,77 @@ export async function watchUseGoodAIConnection(attached: boolean) {
     document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "visible") refresh();
     });
+}
+
+function catalogIdle() {
+    return new Promise<void>((resolve) => {
+        if (typeof window.requestIdleCallback === "function") window.requestIdleCallback(() => resolve());
+        else window.requestAnimationFrame(() => window.setTimeout(resolve, 0));
+    });
+}
+
+/** 手工连接快照可能依赖其他分组，读取快照前停止本次维护，不中断其他任务。 */
+export function cancelUseGoodAIModelRefresh() {
+    catalogMaintenance.abort();
+}
+
+/** 仅在 Web 启动完成后静默刷新已恢复的受管分组，不走重新接入流程。 */
+export async function refreshUseGoodAIModels() {
+    const accountId = activeAccount;
+    if (!accountId || catalogMaintenance.signal.aborted) return;
+    const page = new AbortController();
+    window.addEventListener("pagehide", () => page.abort(), { once: true, signal: page.signal });
+    const accountSignal = modelAuthority.signal;
+    const signal = AbortSignal.any([page.signal, accountSignal, catalogMaintenance.signal]);
+    const accountCurrent = () => !page.signal.aborted && !accountSignal.aborted && activeAccount === accountId;
+    const active = () => !signal.aborted && accountCurrent();
+    try {
+        await catalogIdle();
+        if (!active()) return;
+        const restored = useConfigStore.getState().config.channels.filter((channel) => useGoodAIAccountId(channel.id) === accountId);
+        for (const channel of restored) {
+            const group = channel.groups[0];
+            const isCurrent = () => active() && !connectionCatalogIds.has(channel.id) &&
+                useConfigStore.getState().config.channels.some((item) => item.id === channel.id && item.groups[0]?.apiKey === group.apiKey);
+            if (!group.apiKey || !isCurrent()) continue;
+            try {
+                let videoModels: ReadonlyMap<string, VideoRelaySpec> | undefined;
+                const names = new Set(await channels.listModels(channel, group, "openai", signal, (value) => { videoModels = value; }, true));
+                if (!isCurrent()) continue;
+                await catalogIdle();
+                if (!isCurrent()) continue;
+                const models = group.models.filter((model) => names.delete(model.name)).map((model) => {
+                    if (!videoModels) return model;
+                    const { videoSpec: _previous, ...existing } = model;
+                    const spec = videoModels.get(model.name);
+                    return spec ? { ...existing, videoSpec: spec } : existing;
+                });
+                for (const name of names) models.push(detectUseGoodAIModel(name, videoModels));
+                const original = JSON.stringify(group.models);
+                if (JSON.stringify(models) === original) continue;
+                const revision = visibilityRevision;
+                const saved = await updateUseGoodAIAccount(accountId, { signal, isCurrent }, (record) => {
+                    const current = record.channels.find((item) => item.id === channel.id)?.groups[0];
+                    if (!current || current.apiKey !== group.apiKey || record.invalidChannelIds?.includes(channel.id) ||
+                        JSON.stringify(current.models.map(normalizeUseGoodAIModel)) !== original) return;
+                    return { ...record, channels: record.channels.map((item) => item.id === channel.id
+                        ? { ...item, groups: [{ ...current, models }] } : item) };
+                });
+                if (saved) {
+                    changes?.postMessage(null);
+                    // 已提交的事务即使遇到用户开始连接，也要发布当前账号的最新状态。
+                    if (accountCurrent()) {
+                        if (revision === visibilityRevision) setVisible(saved);
+                        else await reloadManagedChannels(accountCurrent);
+                    }
+                }
+            } catch {
+                // 名单维护失败不影响原连接，也不触发重连或重试。
+            }
+        }
+    } finally {
+        page.abort();
+    }
 }
 
 export function hasUseGoodAIAccount() {
@@ -174,6 +248,7 @@ function connectionSnapshot(record: UseGoodAIAccount, id: string, purpose?: UseG
 }
 
 export async function readUseGoodAISnapshot(accountId: string, groupId: string, purpose?: UseGoodAIPurpose) {
+    if (activeAccount === accountId) cancelUseGoodAIModelRefresh();
     return connectionSnapshot(await readUseGoodAIAccount(accountId), useGoodAIChannelId(accountId, groupId), purpose);
 }
 
@@ -187,6 +262,7 @@ export async function connectUseGoodAI(data: UseGoodAIConnect, guard: AccountGua
     const active = () => !accountSignal.aborted && (legacy || activeAccount === accountId)
         && !guard.signal?.aborted && guard.isCurrent();
     const authority = { ...guard, isCurrent: active };
+    if (active()) connectionCatalogIds.add(id);
     const channel = createModelChannel({ id, name: groupName, baseUrl: USEGOODAI_API_URL, groups: [{ id, name: groupName, apiKey, models: [] }] });
     const group = channel.groups[0];
     let names: string[] = [];

@@ -26,6 +26,8 @@ function updateStatus() {
     document.querySelector<HTMLButtonElement>("#canvas-startup-retry")!.hidden = !failure && !workspaceBlocked;
     if (state === "success") {
         complete = true;
+        // 模型名单是后台维护，不计入工作区或主站连接的启动进度。
+        void import("@workbench/services/channels/usegoodai").then(({ refreshUseGoodAIModels }) => refreshUseGoodAIModels()).catch(() => undefined);
         // 与工作台通知默认展示时间一致，不影响任何连接等待或数据初始化。
         window.setTimeout(() => { if (status.dataset.state === "success") status.hidden = true; }, 3000);
     }

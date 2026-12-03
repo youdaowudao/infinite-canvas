@@ -1,6 +1,6 @@
 import { toast } from "sonner";
 import { USEGOODAI_HOME_URL } from "@workbench/constant/usegoodai";
-import { connectUseGoodAI, getUseGoodAIAccountSignal, type UseGoodAIConnectionError } from "./usegoodai";
+import { cancelUseGoodAIModelRefresh, connectUseGoodAI, getUseGoodAIAccountSignal, type UseGoodAIConnectionError } from "./usegoodai";
 import { readUseGoodAIImportSnapshot, type LegacyImportSnapshot } from "./usegoodai-storage";
 import { canvasMessagePrefix, connectionErrors, connectionVersion, isCanvasMessage, isRequestId, isUseGoodAIKey } from "./usegoodai-messages";
 
@@ -84,6 +84,7 @@ export function openUseGoodAIImport() {
         toast.error("浏览器拦住了主站确认窗口，请允许弹窗后再试。", { id: "usegoodai-import" });
         return;
     }
+    cancelUseGoodAIModelRefresh();
     const controller = new AbortController();
     attempt = {
         popup, controller, signal: AbortSignal.any([controller.signal, getUseGoodAIAccountSignal()]),

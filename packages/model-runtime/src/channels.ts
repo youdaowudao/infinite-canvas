@@ -4,7 +4,7 @@ import type { ModelListFormat } from "@infinite-canvas/shared/channels";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import { buildModelApiUrl } from "./script.js";
 
-export async function fetchChannelModels(baseUrl: string, apiKey: string, format: ModelListFormat, mapUrl: (url: string) => string, signal?: AbortSignal, onVideoModels?: (models: ReadonlyMap<string, VideoRelaySpec>) => void): Promise<string[]> {
+export async function fetchChannelModels(baseUrl: string, apiKey: string, format: ModelListFormat, mapUrl: (url: string) => string, signal?: AbortSignal, onVideoModels?: (models: ReadonlyMap<string, VideoRelaySpec>) => void, requireValidList = false): Promise<string[]> {
     const base = baseUrl.replace(/\/+$/, "");
     const root = /\/v1(?:beta)?$/i.test(base) ? base : `${base}/v1beta`;
     const endpoint = format === "gemini" ? `${root}/models` : buildModelApiUrl(baseUrl, "/models");
@@ -15,6 +15,11 @@ export async function fetchChannelModels(baseUrl: string, apiKey: string, format
             signal,
         });
         if (response.data.error) throw new axios.AxiosError("Model list failed", undefined, response.config, response.request, response);
+        // 自动移除模型时才要求完整可信的目录；普通拉取继续沿用原解析行为。
+        if (requireValidList && format === "openai" && (!Array.isArray(response.data.data) ||
+            response.data.data.some((item: { id?: string } | null) => typeof item?.id !== "string" || !item.id.trim()))) {
+            throw new ModelExecutionError("MODEL_LIST_FAILED");
+        }
         if (onVideoModels && format === "openai" && response.data.video_catalog !== "temporarily_unavailable") {
             const models = Array.isArray(response.data.data) ? response.data.data : [];
             const specs = new Map<string, VideoRelaySpec>();
