@@ -8,6 +8,7 @@ import { channelWrites } from "@workbench/stores/use-config-store";
 import { workspaceConfigWrites } from "@workbench/stores/use-workspace-config-store";
 import { useCanvasStore } from "@workbench/stores/canvas/use-canvas-store";
 import { useCanvasProjectActions } from "@workbench/hooks/use-canvas-project-actions";
+import { network } from "@workbench/services/network/runtime";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
 import "./storage-notice.css";
 
@@ -19,6 +20,11 @@ export function StorageNotice({ children }: { children: (open: boolean) => React
     const navigate = useNavigate();
     const error = useSyncExternalStore(subscribeStorageError, getStorageError);
     const loadError = useCanvasStore((state) => state.loadError);
+    const hydrated = useCanvasStore((state) => state.hydrated);
+    const initialLoadFinished = useRef(false);
+    useEffect(() => { if (hydrated && !loadError) initialLoadFinished.current = true; }, [hydrated, loadError]);
+    // Web 首页首次读取错误用启动通知；后续保存/删除失败仍沿用原保护弹窗。
+    const initialReadError = network.kind === "browser" && !initialLoadFinished.current && Boolean(loadError);
     const statuses = useCanvasStore((state) => state.saveStatus);
     const deletions = useCanvasStore((state) => state.projectDeletions);
     const [dismissedNotice, setDismissedNotice] = useState("");
@@ -46,7 +52,7 @@ export function StorageNotice({ children }: { children: (open: boolean) => React
     const deletion = projectId ? deletions[projectId] : undefined;
     const deletionIssue = deletion === "error";
     const projectIssue = !deletion && status === "error";
-    const noticeKey = deletion ? deletionIssue ? `${projectId}:delete:error` : "" : projectIssue ? `${projectId}:${status}` : loadError || error?.code || "";
+    const noticeKey = deletion ? deletionIssue ? `${projectId}:delete:error` : "" : projectIssue ? `${projectId}:${status}` : initialReadError ? "" : loadError || error?.code || "";
     const open = Boolean(noticeKey) && dismissedNotice !== noticeKey;
     const { scope, copyProject, deleteProjects, creating } = useCanvasProjectActions(`storage-notice:${projectId ?? ""}:${noticeKey}:${open}`);
     useEffect(() => setDismissedNotice(""), [noticeKey]);

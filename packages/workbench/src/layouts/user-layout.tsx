@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useId, useLayoutEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useMatch } from "react-router-dom";
 import { Puzzle } from "lucide-react";
@@ -6,9 +6,6 @@ import type { PluginLayout, PluginLayoutProps } from "@infinite-canvas/plugin-sd
 import { layouts, pages } from "@infinite-canvas/plugin-sdk/builtin";
 import type { RegisteredContribution, ScopeBinding } from "@infinite-canvas/plugin-sdk/runtime";
 import type { PluginScope } from "@infinite-canvas/plugin-sdk/scope";
-import { CanvasMcpBridge } from "@workbench/components/agent/canvas-mcp-bridge";
-import { AgentPanel } from "@workbench/components/agent/agent-panel";
-import { AppConfigModal } from "@workbench/components/layout/app-config-modal";
 import { AppSidebar } from "@workbench/components/layout/app-sidebar";
 import { AppTopBar } from "@workbench/components/layout/app-top-bar";
 import { AppTopNav } from "@workbench/components/layout/app-top-nav";
@@ -24,6 +21,14 @@ import { workspaceBinding } from "@workbench/lib/plugins/registry";
 import { usePluginStore } from "@workbench/stores/use-plugin-store";
 import { usePluginViewScope } from "@workbench/hooks/use-plugin-view-scope";
 import { network } from "@workbench/services/network/runtime";
+
+import { useAgentStore } from "@workbench/stores/use-agent-store";
+import { useConfigStore } from "@workbench/stores/use-config-store";
+import { useCanvasMcpStore } from "@workbench/stores/use-canvas-mcp-store";
+
+const AgentPanel = lazy(() => import("@workbench/components/agent/agent-panel").then(({ AgentPanel }) => ({ default: AgentPanel })));
+const AppConfigModal = lazy(() => import("@workbench/components/layout/app-config-modal").then(({ AppConfigModal }) => ({ default: AppConfigModal })));
+const CanvasMcpBridge = lazy(() => import("@workbench/components/agent/canvas-mcp-bridge").then(({ CanvasMcpBridge }) => ({ default: CanvasMcpBridge })));
 
 const isWeb = network.kind === "browser";
 const brand = <Link to="/" aria-label={isWeb ? USEGOODAI_CANVAS_NAME : "无限画布"} className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap text-base font-medium tracking-tight">
@@ -62,6 +67,15 @@ export default function UserLayout({ children }: { children: ReactNode }) {
     const { pathname } = useLocation();
     const canvas = useMatch("/canvas/:id");
     const extension = useMatch("/extensions/:pageId");
+    const configOpen = useConfigStore((state) => state.isConfigOpen);
+    const agentOpen = useAgentStore((state) => state.panelOpen);
+    const mcpEnabled = useCanvasMcpStore((state) => state.enabled);
+    const [configOpened, setConfigOpened] = useState(false);
+    const [agentOpened, setAgentOpened] = useState(false);
+    useEffect(() => { if (configOpen) setConfigOpened(true); }, [configOpen]);
+    useEffect(() => { if (agentOpen) setAgentOpened(true); }, [agentOpen]);
+    // 路由变化收起面板；首次按需挂载本身不应把刚打开的面板关闭。
+    useEffect(() => { if (useAgentStore.getState().panelOpen) useAgentStore.getState().closePanel(); }, [canvas?.params.id]);
     usePluginStore((state) => state.revision);
     usePluginStore((state) => state.layoutSelection);
     const viewId = useId();
@@ -120,9 +134,9 @@ export default function UserLayout({ children }: { children: ReactNode }) {
                 </PluginBoundary> : standard}
             </div>
             {createPortal(children, pageRoot)}
-            <StorageNotice>{(noticeOpen) => <AppConfigModal noticeOpen={noticeOpen} />}</StorageNotice>
-            <CanvasMcpBridge />
-            <AgentPanel />
+            <StorageNotice>{(noticeOpen) => (configOpen || configOpened) && <Suspense fallback={null}><AppConfigModal noticeOpen={noticeOpen} /></Suspense>}</StorageNotice>
+            {mcpEnabled && <Suspense fallback={null}><CanvasMcpBridge /></Suspense>}
+            {(agentOpen || agentOpened) && <Suspense fallback={null}><AgentPanel /></Suspense>}
         </div>
     </NavigationCatalogContext.Provider>;
 }

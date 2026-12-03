@@ -30,7 +30,8 @@ type Request = {
     signal: AbortSignal;
     saving?: boolean;
 };
-type Inspection = { id: string; imageGroupId?: string; states: Record<UseGoodAIPurpose, UseGoodAIPurposeStatus>; requests: Set<string>; completed?: boolean; failed?: boolean };
+export type ConnectionProgress = (message: string, result?: "done" | "error") => void;
+type Inspection = { id: string; imageGroupId?: string; states: Record<UseGoodAIPurpose, UseGoodAIPurposeStatus>; requests: Set<string>; completed?: boolean; error?: string };
 
 let view: View = { status: "unavailable" };
 const listeners = new Set<() => void>();
@@ -47,12 +48,23 @@ const parentOffers = new Map<string, string>();
 const retiredSessions = new Set<string>();
 const notificationPosition = { position: "top-right" as const };
 let manualNotificationId: string | undefined;
+let startupProgress: ConnectionProgress | undefined;
+const automaticNotificationId = "usegoodai-startup";
+
+function notifyAutomatic(message: string, result?: "done" | "error") {
+    if (startupProgress) {
+        startupProgress(message, result);
+        if (result) startupProgress = undefined;
+        return;
+    }
+    const options = { ...notificationPosition, id: automaticNotificationId };
+    if (result === "error") toast.error(message, { ...options, action: { label: "重试", onClick: () => location.reload() } });
+    else if (result === "done") toast.success(message, options);
+    else toast.loading(message, options);
+}
 
 function clearInspection() {
-    if (inspection) {
-        toast.dismiss(inspection.id);
-        for (const requestId of inspection.requests) toast.dismiss(requestId);
-    }
+    if (inspection && !startupProgress) toast.dismiss(automaticNotificationId);
     inspection = undefined;
 }
 
@@ -138,7 +150,8 @@ export function retryUseGoodAIBridge() {
     }
 }
 
-export function startUseGoodAIBridge(host: Window | null, onNegotiate: () => void) {
+export function startUseGoodAIBridge(host: Window | null, onNegotiate: () => void, progress?: ConnectionProgress) {
+    startupProgress = host ? progress : undefined;
     parentWindow = host;
     window.addEventListener("message", (event) => { void receive(event, onNegotiate); });
     window.addEventListener("pagehide", () => {
@@ -270,7 +283,7 @@ async function receive({ source, origin, data }: MessageEvent, onNegotiate: () =
             hadAuthenticatedSession = false;
             clearIdentity();
             setView({ status: "login" });
-            toast.dismiss("usegoodai-startup");
+            if (startupProgress) notifyAutomatic("连接失败：主站尚未登录。", "error");
             send(to, "identity-result", requestId, { ok: true });
             return;
         }
@@ -292,7 +305,7 @@ async function receive({ source, origin, data }: MessageEvent, onNegotiate: () =
         } catch {
             if (!guard.isCurrent()) return;
             setView({ status: "storage_failed" });
-            toast.error(`连接失败：${useGoodAIErrorText("STORAGE_FAILED")}`, { ...notificationPosition, ...workbenchMessageOptions.error, id: "usegoodai-startup" });
+            notifyAutomatic(`连接失败：${useGoodAIErrorText("STORAGE_FAILED")}`, "error");
             send(to, "identity-result", requestId, { ok: false, code: "STORAGE_FAILED", retryable: true });
         }
         return;
@@ -310,8 +323,7 @@ async function receive({ source, origin, data }: MessageEvent, onNegotiate: () =
             id: requestId, imageGroupId: message.imageGroupId, states: { image: "unavailable", text: "unavailable" }, requests: new Set(),
         };
         inspection = current;
-        toast.dismiss("usegoodai-startup");
-        toast.info("正在连接主站…", { ...notificationPosition, ...workbenchMessageOptions.info, id: requestId });
+        notifyAutomatic("正在连接主站…");
         try {
             const states = await inspectUseGoodAIPurposes(session.accountId, message.imageGroupId, {
                 signal: session.controller.signal, isCurrent: () => active() && inspection === current && !current.completed,
@@ -321,17 +333,16 @@ async function receive({ source, origin, data }: MessageEvent, onNegotiate: () =
             send(to, "inspected", requestId, { ...scope, ...states });
         } catch {
             if (active() && inspection === current && !current.completed) {
-                current.failed = true;
-                toast.error(`连接失败：${useGoodAIErrorText("STORAGE_FAILED")}`, { ...notificationPosition, ...workbenchMessageOptions.error, id: requestId });
+                current.error = `连接失败：${useGoodAIErrorText("STORAGE_FAILED")}`;
                 send(to, "inspected", requestId, { ...scope, image: "unavailable", text: "unavailable", code: "STORAGE_FAILED" });
             }
         }
     } else if (type === "usegoodai:canvas:automatic-result") {
         if (inspection?.id !== requestId || inspection.completed) return;
         inspection.completed = true;
-        if (message.stage === "error") {
-            if (!inspection.failed) toast.error(`连接失败：${useGoodAIAutomaticErrorText(message.reason)}`, { ...notificationPosition, ...workbenchMessageOptions.error, id: requestId });
-        } else toast.dismiss(requestId);
+        const error = inspection.error ?? (message.stage === "error" ? `连接失败：${useGoodAIAutomaticErrorText(message.reason)}` : undefined);
+        if (error) notifyAutomatic(error, "error");
+        else notifyAutomatic("加载完成", "done");
     } else if (type === "usegoodai:canvas:directory-result" && request?.kind === "directory") {
         if ("keys" in message) {
             if (new Set(message.keys.map((item) => item.keyId)).size !== message.keys.length) request.finish(undefined, "HOST_UNAVAILABLE");
@@ -365,13 +376,14 @@ async function receive({ source, origin, data }: MessageEvent, onNegotiate: () =
             request.stopWaiting();
             request.saving = true;
         }
-        if (inspectionId) toast.dismiss(inspectionId);
-        else {
+        const label = route?.purpose === "text" ? "GPT" : route?.purpose === "image" ? "画图" : "主站密钥";
+        if (inspectionId !== undefined) {
+            if (!current?.error) notifyAutomatic(`正在接入 ${label}…`);
+        } else {
             if (manualNotificationId) toast.dismiss(manualNotificationId);
             manualNotificationId = requestId;
+            toast.info(`正在接入 ${label}…`, { ...notificationPosition, ...workbenchMessageOptions.info, id: requestId });
         }
-        const label = route?.purpose === "text" ? "GPT" : route?.purpose === "image" ? "画图" : "主站密钥";
-        toast.info(`正在接入 ${label}…`, { ...notificationPosition, ...workbenchMessageOptions.info, id: requestId });
         const signal = request?.signal ?? session.controller.signal;
         const isCurrent = () => active() && (inspectionId === undefined ? pending.get(requestId) === request : inspection === current && !current?.completed);
         const code = await connectUseGoodAI({ accountId: session.accountId, groupId, groupName, apiKey, ...route }, {
@@ -379,10 +391,11 @@ async function receive({ source, origin, data }: MessageEvent, onNegotiate: () =
             isCurrent,
         }, request?.snapshot);
         if (!isCurrent()) { toast.dismiss(requestId); return; }
-        if (code) {
-            if (inspectionId && current) current.failed = true;
-            toast.error(`连接失败：${useGoodAIErrorText(code)}`, { ...notificationPosition, ...workbenchMessageOptions.error, id: requestId });
-        } else toast.success(`已接入 ${label}：${groupName}`, { ...notificationPosition, ...workbenchMessageOptions.success, id: requestId });
+        if (inspectionId !== undefined && current) {
+            if (code) current.error = `连接失败：${useGoodAIErrorText(code)}`;
+            else if (!current.error) notifyAutomatic(`已接入 ${label}：${groupName}，正在完成连接…`);
+        } else if (code) toast.error(`连接失败：${useGoodAIErrorText(code)}`, { ...notificationPosition, ...workbenchMessageOptions.error, id: requestId });
+        else toast.success(`已接入 ${label}：${groupName}`, { ...notificationPosition, ...workbenchMessageOptions.success, id: requestId });
         send(to, "group-result", requestId, { ...scope, ...(code ? { ok: false, code, retryable: code === "STORAGE_FAILED" || code === "CONNECTION_CHANGED" } : { ok: true }) });
         request?.finish(undefined, code);
     }

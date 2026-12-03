@@ -7,11 +7,39 @@
         <link rel="icon" type="image/png" href="/usegoodai-logo.png" />
         <title>UseGoodAI 无限画布</title>
         <style>
-            #canvas-startup { min-height: 100dvh; display: grid; grid-template-rows: auto 1fr; color: CanvasText; background: Canvas; font: 0.875rem/1.6 system-ui, sans-serif; }
-            #canvas-startup header { display: flex; align-items: center; gap: 0.625rem; padding: 0.875rem 1.25rem; border-bottom: 1px solid color-mix(in srgb, CanvasText 12%, Canvas); }
-            #canvas-startup img { border-radius: 0.375rem; }
-            #canvas-startup-status { align-self: start; justify-self: center; max-width: 28rem; padding: 12vh 1.25rem 1.25rem; }
-            #canvas-startup-retry:not([hidden]) { display: block; margin-top: 0.75rem; }
+            #canvas-startup { height: 100dvh; display: flex; overflow: hidden; color: CanvasText; background: Canvas; font: 14px/1.5 "SF Pro Display","PingFang SC","Microsoft YaHei",sans-serif; }
+            #canvas-startup * { box-sizing: border-box; }
+            #canvas-startup a { color: inherit; text-decoration: none; }
+            #canvas-startup .startup-sidebar { width: 220px; flex: 0 0 220px; padding: 8px; background: color-mix(in srgb, CanvasText 2.5%, Canvas); border-right: 1px solid color-mix(in srgb, CanvasText 12%, Canvas); }
+            #canvas-startup .startup-brand { height: 48px; display: flex; align-items: center; gap: 8px; padding: 0 8px; font-size: 16px; font-weight: 600; }
+            #canvas-startup img { border-radius: 6px; }
+            #canvas-startup nav { display: grid; gap: 4px; }
+            #canvas-startup nav a { display: flex; align-items: center; height: 40px; padding: 0 12px; border-radius: 8px; color: color-mix(in srgb, CanvasText 70%, Canvas); }
+            #canvas-startup nav a::before { content: ""; width: 16px; height: 16px; flex: 0 0 16px; margin-right: 10px; border-radius: 4px; background: color-mix(in srgb, CanvasText 9%, Canvas); }
+            #canvas-startup nav a:hover, #canvas-startup nav a[aria-current="page"] { background: color-mix(in srgb, CanvasText 7%, Canvas); color: CanvasText; }
+            #canvas-startup .startup-recent { padding: 12px 8px; color: color-mix(in srgb, CanvasText 60%, Canvas); font-size: 12px; }
+            #canvas-startup .startup-content { flex: 1; min-width: 0; overflow: auto; }
+            #canvas-startup .startup-top { height: 44px; display: flex; align-items: center; padding: 0 20px; border-bottom: 1px solid color-mix(in srgb, CanvasText 12%, Canvas); }
+            .startup-page { height: 100%; min-height: 0; overflow: auto; color: CanvasText; background: Canvas; background-image: radial-gradient(color-mix(in srgb, CanvasText 10%, transparent) 1px, transparent 1px); background-size: 16px 16px; }
+            .startup-body { max-width: 1152px; margin: 0 auto; padding: 64px 24px; }
+            .startup-hero { text-align: center; }
+            .startup-hero .startup-brand { display: inline-flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 600; }
+            .startup-hero h1 { margin: 16px 0 28px; font-size: clamp(26px, 3vw, 38px); font-weight: 600; letter-spacing: -.035em; }
+            .startup-placeholder { background: color-mix(in srgb, CanvasText 5%, Canvas); border-radius: 9px; }
+            .startup-tabs { width: 276px; max-width: 90%; height: 44px; margin: auto; border-radius: 40px; }
+            .startup-composer { max-width: 720px; height: 164px; margin: 24px auto 36px; padding: 18px; border: 1px solid color-mix(in srgb, CanvasText 12%, Canvas); border-radius: 20px; background: Canvas; }
+            .startup-line { height: 12px; border-radius: 5px; background: color-mix(in srgb, CanvasText 7%, Canvas); }
+            .startup-cards { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 16px; margin-top: 18px; }
+            .startup-cards > div { height: 128px; }
+            #canvas-startup-status { position: fixed; z-index: 10000; top: 12px; right: 16px; display: flex; align-items: center; gap: 10px; max-width: min(460px,calc(100vw - 32px)); padding: 12px 14px; font: 14px/1.5 "SF Pro Display","PingFang SC","Microsoft YaHei",sans-serif; color: CanvasText; background: Canvas; border: 1px solid color-mix(in srgb, CanvasText 13%, Canvas); border-radius: 12px; box-shadow: 0 4px 18px rgb(0 0 0 / .10); }
+            #canvas-startup-status[hidden], #canvas-startup-retry[hidden] { display: none; }
+            #canvas-startup-status::before { content: ""; flex: 0 0 14px; height: 14px; border: 2px solid color-mix(in srgb, CanvasText 18%, Canvas); border-top-color: CanvasText; border-radius: 50%; animation: startup-spin .8s linear infinite; }
+            #canvas-startup-status[data-state="success"]::before { border-color: #16a34a; border-top-color: #16a34a; animation: none; }
+            #canvas-startup-status[data-state="error"]::before { border-color: #dc2626; border-top-color: #dc2626; animation: none; }
+            #canvas-startup-retry { white-space: nowrap; cursor: pointer; color: inherit; background: color-mix(in srgb, CanvasText 7%, Canvas); border: 0; border-radius: 6px; padding: 5px 9px; font: inherit; }
+            @keyframes startup-spin { to { transform: rotate(360deg); } }
+            @media (prefers-reduced-motion: reduce) { #canvas-startup-status::before { animation: none; } }
+            @media (max-width: 1023px) { #canvas-startup { display: block; } #canvas-startup .startup-sidebar { width: 100%; border-right: 0; border-bottom: 1px solid color-mix(in srgb, CanvasText 12%, Canvas); } #canvas-startup nav { display: flex; overflow: auto; } #canvas-startup .startup-recent,#canvas-startup .startup-top { display: none; } #canvas-startup .startup-content { height: calc(100dvh - 108px); } .startup-body { padding-top: 36px; } .startup-cards { grid-template-columns: repeat(2,minmax(0,1fr)); } }
         </style>
         <script>
             try {
@@ -25,7 +53,9 @@
                 function showEntryError() {
                     var status = document.getElementById("canvas-startup-status");
                     if (!status) return;
+                    status.dataset.state = "error";
                     status.setAttribute("role", "alert");
+                    status.hidden = false;
                     document.getElementById("canvas-startup-message").textContent = "画布页面资源加载失败，请重试。";
                     document.getElementById("canvas-startup-retry").hidden = false;
                 }
@@ -37,13 +67,39 @@
     <body class="bg-background text-foreground antialiased" style="margin: 0">
         <div id="root">
             <div id="canvas-startup">
-                <header><img src="/usegoodai-logo.png" width="24" height="24" alt="" /><strong>UseGoodAI 无限画布</strong></header>
-                <main id="canvas-startup-status" role="status">
-                    <span id="canvas-startup-message">正在打开画布…</span>
-                    <button id="canvas-startup-retry" type="button" hidden onclick="location.reload()">重试</button>
-                </main>
+                <aside class="startup-sidebar">
+                    <a class="startup-brand" href="/"><img src="/usegoodai-logo.png" width="24" height="24" alt="" />UseGoodAI</a>
+                    <nav aria-label="主导航"><a href="/">首页</a><a href="/canvas">画布</a><a href="/create">创作</a><a href="/assets">资产</a><a href="/prompts">素材</a></nav>
+                    <div class="startup-recent">创作对话<div class="startup-line" style="margin-top:12px;width:80%"></div></div>
+                    <div class="startup-recent">画布<div class="startup-line" style="margin-top:12px;width:65%"></div></div>
+                </aside>
+                <div class="startup-content">
+                    <header class="startup-top"><a href="/">首页</a></header>
+                    <main class="startup-page" aria-busy="true">
+                        <div class="startup-body">
+                            <div class="startup-hero">
+                                <div class="startup-brand"><img src="/usegoodai-logo.png" width="28" height="28" alt="" />UseGoodAI 无限画布</div>
+                                <h1 id="startup-heading">今天想要创作什么？</h1>
+                                <div class="startup-tabs startup-placeholder" aria-hidden="true"></div>
+                            </div>
+                            <div class="startup-composer" aria-hidden="true"><div class="startup-line" style="width:48%"></div><div class="startup-line" style="width:26%;margin-top:92px"></div></div>
+                            <div aria-hidden="true"><div class="startup-line" style="width:92px"></div><div class="startup-cards"><div class="startup-placeholder"></div><div class="startup-placeholder"></div><div class="startup-placeholder"></div></div></div>
+                        </div>
+                    </main>
+                </div>
             </div>
         </div>
+        <div id="canvas-startup-status" data-state="loading" role="status" aria-live="polite">
+            <span id="canvas-startup-message">正在加载工作区…</span>
+            <button id="canvas-startup-retry" type="button" hidden onclick="location.reload()">重试</button>
+        </div>
+        <script>
+            var route = location.pathname.split("/")[1];
+            var href = route ? "/" + route : "/";
+            document.querySelector('#canvas-startup nav a[href="' + (["/canvas","/create","/assets","/prompts"].includes(href) ? href : "/") + '"]').setAttribute("aria-current","page");
+            var heading = document.getElementById("startup-heading");
+            if (route) heading.textContent = ({canvas:"画布",create:"创作",assets:"资产",prompts:"素材"})[route] || "无限画布";
+        </script>
         <script src="/config.js"></script>
         <script type="module" src="/src/main.tsx"></script>
     </body>

@@ -1,18 +1,19 @@
 import { toast } from "sonner";
 import { USEGOODAI_API_URL, USEGOODAI_HOME_URL } from "@infinite-canvas/workbench/constant/usegoodai";
 import { canvasMessagePrefix, connectionErrors, connectionVersion, isCanvasMessage, isRequestId, isUseGoodAIKey, isUseGoodAIScope } from "@workbench/services/channels/usegoodai-messages";
+import type { ConnectionProgress } from "@workbench/services/channels/usegoodai-bridge";
 import type * as Connection from "@workbench/services/channels/usegoodai";
 
 const allowedOrigins = [new URL(USEGOODAI_HOME_URL).origin, USEGOODAI_API_URL];
 type AutomaticConnection = Pick<typeof Connection, "watchUseGoodAIConnection" | "inspectUseGoodAI" | "connectUseGoodAI">;
 type Inspection = Connection.UseGoodAIScope & { origin: string };
 
-export async function startUseGoodAIConnection(operations?: AutomaticConnection) {
+export async function startUseGoodAIConnection(operations?: AutomaticConnection, progress?: ConnectionProgress) {
     const host: Window | null = window.parent !== window ? window.parent : window.opener;
     await operations?.watchUseGoodAIConnection(Boolean(host));
     let controller = new AbortController();
-    const bridge = operations && (await import("@workbench/services/channels/usegoodai-bridge")).startUseGoodAIBridge(host, () => controller.abort());
-    if (!host || host === window) return;
+    const bridge = operations && (await import("@workbench/services/channels/usegoodai-bridge")).startUseGoodAIBridge(host, () => controller.abort(), progress);
+    if (!host || host === window) { if (operations) progress?.("加载完成", "done"); return; }
 
     let readyId = crypto.randomUUID();
     let busy = false;
@@ -60,6 +61,8 @@ export async function startUseGoodAIConnection(operations?: AutomaticConnection)
                 if (!guard.isCurrent()) return;
                 if (status === "empty") empty = { accountId, groupId, origin };
                 send(origin, "inspected", { requestId, status });
+                if (status === "storage_failed") progress?.("连接失败：暂时无法读取本地连接配置。", "error");
+                else if (status !== "empty") progress?.("加载完成", "done");
             } finally {
                 finishOperation(signal);
             }
@@ -82,7 +85,8 @@ export async function startUseGoodAIConnection(operations?: AutomaticConnection)
                 }, guard);
             if (!guard.isCurrent()) return;
             send(origin, "result", { readyId: previousReadyId, requestId, ...(code ? { ok: false, code } : { ok: true }) });
-            if (code) toast.error(connectionErrors[code], { id: "usegoodai-connection", position: "top-right" });
+            if (progress) progress(code ? `连接失败：${connectionErrors[code]}` : "加载完成", code ? "error" : "done");
+            else if (code) toast.error(connectionErrors[code], { id: "usegoodai-connection", position: "top-right" });
         } finally {
             finishOperation(signal);
         }

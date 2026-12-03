@@ -1,4 +1,4 @@
-import { useEffect, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { motion } from "motion/react";
 import { useMatch } from "react-router-dom";
 
@@ -28,10 +28,6 @@ export function AgentPanel() {
     const panelOpen = useAgentStore((state) => state.panelOpen);
     const panelClosing = useAgentStore((state) => state.panelClosing);
     const setAgentState = useAgentStore((state) => state.setAgentState);
-    // 进入或切换画布时收起助手面板，不在打开画布后自动占住右侧空间。
-    useEffect(() => {
-        if (useAgentStore.getState().panelOpen) useAgentStore.getState().closePanel();
-    }, [projectId]);
     const startResize = (event: ReactPointerEvent<HTMLButtonElement>) => {
         event.preventDefault();
         const startX = event.clientX;
