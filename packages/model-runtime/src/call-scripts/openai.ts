@@ -9,13 +9,16 @@ export const openaiScripts: CallScript[] = [
         logo: "/icons/openai.svg",
         invertInDark: true,
         capability: "image",
-        source: createCallScriptSource("image", String.raw`const { model, prompt, images, apiKey, options, utils } = params;
+        source: createCallScriptSource("image", String.raw`const { model, baseUrl, prompt, images, apiKey, options, utils } = params;
 // 图片生成与编辑；参考图存在时使用编辑请求。
-const { size, count } = options;
+const useGoodAIEdit = images.length > 0 && model === "grok-imagine-image-2.0" &&
+    new URL(baseUrl).origin === "https://api.usegoodai.com";
+const { count } = options;
+const size = options.size || (useGoodAIEdit ? options.resolution : undefined);
 const quality = options.quality && options.quality !== "auto" ? options.quality : undefined;
 const background = options.background === "transparent" ? "transparent" : undefined;
 // 仅检查请求尺寸格式；具体尺寸规格由服务决定。
-if (size) {
+if (size && !useGoodAIEdit) {
     const [width, height] = size.split("x").map(Number);
     if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
         throw new Error("unsupported image size");
@@ -25,10 +28,13 @@ const fields = {
     model,
     prompt,
     n: count,
-    output_format: "png",
+    ...(!useGoodAIEdit ? { output_format: "png" } : {}),
 };
 if (size) {
     fields.size = size;
+}
+if (useGoodAIEdit && options.ratio && options.ratio !== "auto") {
+    fields.aspect_ratio = options.ratio;
 }
 if (quality) {
     fields.quality = quality;
@@ -67,7 +73,21 @@ if (data.error || (data.code !== undefined && data.code !== 0)) {
     const detail = typeof data.error === "string" ? data.error : data.error?.message || data.message;
     throw new Error(detail ? "image request failed: " + detail : "image request failed");
 }
-return data.data || data.images || data.results;`),
+const result = data.data || data.images || data.results;
+if (useGoodAIEdit && Array.isArray(result)) {
+    return result.map((item) => {
+        if (typeof item?.b64_json !== "string" || !item.b64_json) return item;
+        const base64 = item.b64_json.trim();
+        // JPEG 与 PNG 按真实文件头识别，其他格式使用服务声明，不将裸 Base64 一律标作 PNG。
+        const mimeType = base64.startsWith("/9j/") ? "image/jpeg"
+            : base64.startsWith("iVBORw0KGgo") ? "image/png" : item.mime_type || data.mime_type;
+        if (typeof mimeType !== "string" || !mimeType.startsWith("image/")) {
+            throw new Error("image request failed: unknown image format");
+        }
+        return { dataUrl: "data:" + mimeType + ";base64," + base64 };
+    });
+}
+return result;`),
     },
     {
         id: "openai-text",

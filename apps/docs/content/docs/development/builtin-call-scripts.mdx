@@ -70,6 +70,12 @@ Chat Completions 音频需使用支持音频输出的模型。脚本请求 `moda
 
 生图需渠道支持上述 JSON 编辑格式。
 
+### UseGoodAI 主站的 Grok Image 2.0
+
+主站 `https://api.usegoodai.com` 的 `grok-imagine-image-2.0` 走 OpenAI Images 网关。Web 版原默认 Grok 脚本在文生图时保持不变；有参考图时复用「Images 协议生图」的 multipart 编辑请求，不修改保存的模型调用方式，也不覆盖其他自定义脚本。本地模式保留原调用方式校验，不自动切换脚本；若已手动选用内置 Images 脚本访问该主站模型，有参考图时仍使用同一脚本的主站编辑字段。若删除了内置 Images 脚本，使用该编辑路径前需恢复。单图使用 `image` 文件，多图使用重复的 `image[]` 文件，不需要公网图片网址。
+
+编辑保留用户明确选择的尺寸（档位或像素）、比例和非自动质量，不强制 `output_format=png`；`response_format=b64_json` 的图片按实际 JPEG/PNG 文件头或服务声明标记格式。自动尺寸不补固定像素，已有逐张发单规则不变，服务拒绝未确认的参数组合时返回原错误，不降档、不重发。此规则不影响原生 xAI 或 Grok 视频；实际多参考、尺寸及质量组合仍待正式环境验收。
+
 ## 使用 Grok2API
 
 对接 [chenyme/grok2api](https://github.com/chenyme/grok2api) 时，渠道地址填写部署的服务根地址或带 `/v1` 的地址，密钥填写该服务的客户端 API Key，模型名称使用其模型列表中的实际名称。在视频模型的「调用方式」中手工选择「Grok2API 协议视频」；同名 Grok 模型可能自动预选官方脚本，需要自行更换。

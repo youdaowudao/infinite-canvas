@@ -4,6 +4,9 @@ import { test } from "node:test";
 import { lexer, walkTokens } from "marked";
 import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
 import type { CallScript } from "@infinite-canvas/shared/models";
+import { useGoodAIImageEditScript } from "../src/constant/usegoodai";
+import { imageRequestGeometry } from "../src/services/api/image-geometry";
+import { computeMediaSize } from "../src/lib/media-size";
 
 // 只运行真实脚本 main；网络、流事件与素材转换使用固定样例，不需要账号。
 // 协议依据与测试范围见 apps/docs/content/docs/development/call-scripts.mdx「输入输出测试」。
@@ -16,6 +19,7 @@ const imageData = "data:image/png;base64,AA==";
 const videoData = "data:video/mp4;base64,AA==";
 const audioData = "data:audio/wav;base64,AA==";
 const imageBlob = new Blob(["image"], { type: "image/png" });
+const lastImageBlob = new Blob(["last image"], { type: "image/png" });
 const videoBlob = new Blob(["video"], { type: "video/mp4" });
 const audioBlob = new Blob(["audio"], { type: "audio/mpeg" });
 const bearer = { Authorization: "Bearer test-key" };
@@ -32,6 +36,7 @@ const options = {
 };
 
 type Input = {
+    baseUrl?: string;
     model?: string;
     images?: string[];
     videos?: string[];
@@ -62,6 +67,7 @@ type Fixture = { id: string; cases: Case[] };
 async function checkCase(script: CallScript, sample: Case) {
     const requests: Request[] = [];
     const deltas: string[] = [];
+    const apiRoot = sample.input?.baseUrl ?? root + "/v1";
     const request = async (value: Request) => {
         const index = requests.length;
         requests.push(value);
@@ -77,7 +83,7 @@ async function checkCase(script: CallScript, sample: Case) {
         result = await main({
             capability: script.capability,
             model: "test-model",
-            baseUrl: root + "/v1",
+            baseUrl: apiRoot,
             apiKey: "test-key",
             prompt: "测试提示词",
             systemPrompt: "请用中文回答",
@@ -91,9 +97,9 @@ async function checkCase(script: CallScript, sample: Case) {
             utils: {
                 request,
                 http: {
-                    url: (path: string) => root + "/v1" + path,
-                    post: (path: string, data: unknown, config: Partial<Request> = {}) => request({ method: "post", url: root + "/v1" + path, headers: bearer, data, ...config }),
-                    get: (path: string, config: Partial<Request> = {}) => request({ method: "get", url: root + "/v1" + path, headers: bearer, ...config }),
+                    url: (path: string) => apiRoot + path,
+                    post: (path: string, data: unknown, config: Partial<Request> = {}) => request({ method: "post", url: apiRoot + path, headers: bearer, data, ...config }),
+                    get: (path: string, config: Partial<Request> = {}) => request({ method: "get", url: apiRoot + path, headers: bearer, ...config }),
                 },
                 stream: async (value: Request, onEvent: (event: unknown) => void) => {
                     const events = await request({ ...value, method: "post" }) as unknown[];
@@ -101,8 +107,8 @@ async function checkCase(script: CallScript, sample: Case) {
                 },
                 onDelta: (text: string) => deltas.push(text),
                 toBlob: async (source: string) => {
-                    assert.ok([imageUrl, lastImageUrl, videoUrl, audioUrl].includes(source), "未知参考素材");
-                    return source === videoUrl ? videoBlob : source === audioUrl ? audioBlob : imageBlob;
+                    assert.ok([imageUrl, lastImageUrl, imageData, "blob:image", videoUrl, audioUrl].includes(source), "未知参考素材");
+                    return source === videoUrl ? videoBlob : source === audioUrl ? audioBlob : source === lastImageUrl ? lastImageBlob : imageBlob;
                 },
                 toDataUrl: async (source: string) => {
                     assert.ok([imageUrl, lastImageUrl, imageData, "blob:image", "blob:video", "blob:audio"].includes(source), "未知素材输入");
@@ -768,6 +774,111 @@ fixtures.find((fixture) => fixture.id === "openai-image")!.cases.push({
         response: { data: [{ b64_json: "AA==" }] } }],
     result: [{ b64_json: "AA==" }],
 });
+
+const useGoodAIImageRoot = "https://api.usegoodai.com/v1";
+const grokImageModel = "grok-imagine-image-2.0";
+const imageFile = { name: "ref.png", type: "image/png", text: "image" };
+const editFields = [["model", grokImageModel], ["prompt", "测试提示词"], ["n", "1"]];
+const jpegBase64 = "/9j/4AAQ";
+const pngBase64 = "iVBORw0KGgo=";
+
+test("只有本站图片 2.0 的参考图请求切换原默认 Grok 协议", () => {
+    const call = { baseUrl: useGoodAIImageRoot, model: grokImageModel, scriptId: "grok-image" };
+    assert.equal(useGoodAIImageEditScript(call, true, true), "openai-image");
+    assert.equal(useGoodAIImageEditScript({ ...call, scriptId: "openai-image" }, true, true), "openai-image");
+    assert.equal(useGoodAIImageEditScript(call, false, true), undefined);
+    assert.equal(useGoodAIImageEditScript(call, true, false), undefined);
+    assert.equal(useGoodAIImageEditScript({ ...call, baseUrl: "https://api.x.ai/v1" }, true, true), undefined);
+    assert.equal(useGoodAIImageEditScript({ ...call, baseUrl: "https://api.usegoodai.com.example/v1" }, true, true), undefined);
+    assert.equal(useGoodAIImageEditScript({ ...call, model: "grok-imagine-image" }, true, true), undefined);
+    assert.equal(useGoodAIImageEditScript({ ...call, scriptId: "custom-image" }, true, true), undefined);
+});
+
+test("本站 Web 编辑的真实尺寸配置转换保留自定义档位、自动项和手工像素", () => {
+    for (const scale of ["1k", "2k", "4k", "3k", "1.5k", "512", "1537"]) {
+        const intent = { scale, ratio: "16:9" };
+        const size = computeMediaSize(scale, intent.ratio);
+        assert.deepEqual(imageRequestGeometry(size, intent, true), { size: undefined, ratio: "16:9", resolution: scale.toUpperCase() });
+        assert.deepEqual(imageRequestGeometry(size, intent), { size, ratio: "16:9", resolution: scale.toUpperCase() });
+    }
+    assert.deepEqual(imageRequestGeometry("auto", { scale: "3k", ratio: "auto" }, true), { size: undefined, ratio: undefined, resolution: "3K" });
+    assert.deepEqual(imageRequestGeometry("1:1", { scale: "auto", ratio: "1:1" }, true), { size: undefined, ratio: "1:1", resolution: undefined });
+    assert.deepEqual(imageRequestGeometry("1:1", undefined), { size: "1024x1024", ratio: "1:1", resolution: undefined });
+    assert.deepEqual(imageRequestGeometry("1024x1024", undefined, true), { size: undefined, ratio: "1:1", resolution: "1K" });
+    assert.deepEqual(imageRequestGeometry("512x288", undefined, true), { size: undefined, ratio: "16:9", resolution: "512" });
+    assert.deepEqual(imageRequestGeometry("1024x1024", null, true), { size: "1024x1024", ratio: "1:1", resolution: undefined });
+    assert.deepEqual(imageRequestGeometry("4097x1001", null, true), { size: "4097x1001", ratio: "4097:1001", resolution: undefined });
+});
+
+fixtures.find((fixture) => fixture.id === "grok-image")!.cases.push({
+    name: "本站文生图仍使用原 Grok 请求及 URL 回包",
+    input: { baseUrl: useGoodAIImageRoot, model: grokImageModel, options: { ratio: "16:9", resolution: "2K", quality: "medium" } },
+    steps: [{ method: "post", url: useGoodAIImageRoot + "/images/generations", headers: bearer,
+        data: { model: grokImageModel, prompt: "测试提示词", n: 1, response_format: "url", aspect_ratio: "16:9", resolution: "2k", quality: "medium" },
+        response: { data: [{ url: imageUrl }] } }],
+    result: [{ url: imageUrl }],
+});
+fixtures.find((fixture) => fixture.id === "openai-image")!.cases.push(
+    {
+        name: "本站单张本地参考图使用已验证的 multipart 字段并正确标记 JPEG",
+        input: { baseUrl: useGoodAIImageRoot, model: grokImageModel, images: [imageData],
+            options: { ...imageRequestGeometry("auto", { scale: "auto", ratio: "auto" }, true), quality: "auto", background: undefined } },
+        steps: [{ method: "post", url: useGoodAIImageRoot + "/images/edits", headers: bearer,
+            data: [...editFields, ["response_format", "b64_json"], ["image", imageFile]],
+            response: { data: [{ b64_json: jpegBase64 }] } }],
+        result: [{ dataUrl: "data:image/jpeg;base64," + jpegBase64 }],
+    },
+    {
+        name: "本站多参考图按顺序上传，保留用户 4K 档位、比例、质量",
+        input: { baseUrl: useGoodAIImageRoot, model: grokImageModel, images: [imageData, lastImageUrl],
+            options: { ...imageRequestGeometry(computeMediaSize("4k", "16:9"), { scale: "4k", ratio: "16:9" }, true), quality: "medium", background: undefined } },
+        steps: [{ method: "post", url: useGoodAIImageRoot + "/images/edits", headers: bearer,
+            data: [...editFields, ["size", "4K"], ["aspect_ratio", "16:9"], ["quality", "medium"],
+                ["response_format", "b64_json"], ["image[]", imageFile], ["image[]", { ...imageFile, text: "last image" }]],
+            response: { data: [{ b64_json: pngBase64 }] } }],
+        result: [{ dataUrl: "data:image/png;base64," + pngBase64 }],
+    },
+    {
+        name: "本站自定义像素和质量保持原值，显式透明背景不丢弃",
+        input: { baseUrl: useGoodAIImageRoot, model: grokImageModel, images: ["blob:image"],
+            options: { ...imageRequestGeometry("4097x1001", null, true), quality: "high" } },
+        steps: [{ method: "post", url: useGoodAIImageRoot + "/images/edits", headers: bearer,
+            data: [...editFields, ["size", "4097x1001"], ["aspect_ratio", "4097:1001"], ["quality", "high"],
+                ["background", "transparent"], ["response_format", "b64_json"], ["image", imageFile]],
+            response: { data: [{ b64_json: jpegBase64, mime_type: "image/png" }] } }],
+        result: [{ dataUrl: "data:image/jpeg;base64," + jpegBase64 }],
+    },
+    ...[
+        { name: "自定义数字档位", geometry: imageRequestGeometry(computeMediaSize("1537", "16:9"), { scale: "1537", ratio: "16:9" }, true), size: "1537" },
+        { name: "旧配置推导 512 数字档", geometry: imageRequestGeometry("512x288", undefined, true), size: "512" },
+    ].map(({ name, geometry, size }): Case => ({
+        name: "本站" + name + "原值提交",
+        input: { baseUrl: useGoodAIImageRoot, model: grokImageModel, images: [imageData],
+            options: { ...geometry, quality: "auto", background: undefined } },
+        steps: [{ method: "post", url: useGoodAIImageRoot + "/images/edits", headers: bearer,
+            data: [...editFields, ["size", size], ["aspect_ratio", "16:9"], ["response_format", "b64_json"], ["image", imageFile]],
+            response: { data: [{ b64_json: jpegBase64 }] } }],
+        result: [{ dataUrl: "data:image/jpeg;base64," + jpegBase64 }],
+    })),
+    {
+        name: "本站只选比例时不补固定像素；服务拒绝参数不重发",
+        input: { baseUrl: useGoodAIImageRoot, model: grokImageModel, images: [imageData],
+            options: { ...imageRequestGeometry("1:1", { scale: "auto", ratio: "1:1" }, true), quality: "low", background: undefined } },
+        steps: [{ method: "post", url: useGoodAIImageRoot + "/images/edits", headers: bearer,
+            data: [...editFields, ["aspect_ratio", "1:1"], ["quality", "low"], ["response_format", "b64_json"], ["image", imageFile]],
+            response: { error: { message: "unsupported quality" } } }],
+        error: /unsupported quality/,
+    },
+    {
+        name: "其他地址的同名模型仍使用原 Images 编辑字段",
+        input: { model: grokImageModel, images: [imageUrl] },
+        steps: [{ method: "post", url: root + "/v1/images/edits", headers: bearer,
+            data: [...editFields, ["output_format", "png"], ["size", "1024x1024"], ["quality", "high"],
+                ["background", "transparent"], ["response_format", "b64_json"], ["image", imageFile]],
+            response: { data: [{ b64_json: "AA==" }] } }],
+        result: [{ b64_json: "AA==" }],
+    },
+);
 
 const useGoodAIBody = { model: "test-model", prompt: "测试提示词", seconds: 6, resolution: "720p", aspect_ratio: "16:9" };
 const useGoodAIQuery = { method: "get", url: root + "/v1/videos/task-1", headers: bearer };
