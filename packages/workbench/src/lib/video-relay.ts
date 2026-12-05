@@ -66,11 +66,52 @@ export function videoCatalogMismatch(spec: VideoRelaySpec | undefined, resolutio
     if (references && !matchingVideoCombinations(spec, resolution, seconds, references, mode).length) return `当前主站目录未开放 ${resolution}、${seconds} 秒与所选参考素材的组合。${advice}`;
 }
 
-export function videoCatalogPrice(combinations: Combination[], seconds: number, references?: VideoReferenceCounts, mode = "reference") {
-    if (!references || combinations.some((combo) => videoCombinationHasSeconds(combo, seconds) !== true || videoCombinationMatchesReferences(combo, references, mode) !== true)) return;
-    const price = combinations[0]?.price;
-    if (!price || !combinations.every((combo) => combo.price?.unit === price.unit && combo.price?.amount === price.amount)) return;
-    if (price.unit !== "per_output_second" && price.unit !== "per_item") return;
-    const total = price.unit === "per_output_second" ? price.amount * seconds : price.amount;
-    return { ...price, total };
+type VideoCatalogPrice = {
+    unit: string;
+    amount: number;
+    baseTotal: number;
+    total?: number;
+    reference?: { amount: number; seconds?: number; maximum?: number };
+};
+
+export function videoCatalogPrice(combinations: Combination[], seconds: number, references?: VideoReferenceCounts, mode = "reference"): VideoCatalogPrice | undefined {
+    if (!references || !Number.isSafeInteger(seconds) || seconds <= 0 ||
+        Object.values(references).some((count) => !Number.isSafeInteger(count) || count < 0) ||
+        combinations.some((combo) => videoCombinationHasSeconds(combo, seconds) !== true || videoCombinationMatchesReferences(combo, references, mode) !== true)) return;
+    const prices = combinations.map((combo): VideoCatalogPrice | undefined => {
+        const price = combo.price;
+        if (!price || !Number.isFinite(price.amount) || price.amount < 0 || (price.unit !== "per_output_second" && price.unit !== "per_item")) return;
+        const baseTotal = price.unit === "per_output_second" ? price.amount * seconds : price.amount;
+        if (!Number.isFinite(baseTotal)) return;
+        const base = { unit: price.unit, amount: price.amount, baseTotal };
+        if (price.reference_billing_mode === undefined || price.reference_billing_mode === "") return { ...base, total: baseTotal };
+        if (price.reference_billing_mode !== "reference_seconds" || references.videos <= 0) return;
+        const amount = price.reference_price_per_second;
+        if (typeof amount !== "number" || !Number.isFinite(amount) || amount < 0) return;
+        const cap = videoReferenceCap(combo, references.videos, seconds);
+        const maximum = cap === undefined ? undefined : amount * cap;
+        const total = maximum === undefined ? undefined : baseTotal + maximum;
+        if (maximum !== undefined && (!Number.isFinite(maximum) || !Number.isFinite(total) || (amount > 0 && maximum === 0))) return;
+        return { ...base, total, reference: { amount, seconds: cap, maximum } };
+    });
+    const price = prices[0];
+    if (!price || !prices.every((other) => other && other.unit === price.unit && other.amount === price.amount &&
+        other.reference?.amount === price.reference?.amount && other.reference?.seconds === price.reference?.seconds)) return;
+    return price;
+}
+
+/** 只用本组合声明的计费上界；缺失或异常时不把基础费当成整单费用。 */
+function videoReferenceCap(combo: Combination, videos: number, seconds: number) {
+    const limits = combo.references.upstream_duration_limits;
+    if (!limits || typeof limits !== "object" || Array.isArray(limits)) return;
+    const { video_total_max_seconds: total, video_max_seconds: perVideo, video_total_le_output: withinOutput } = limits as Record<string, unknown>;
+    const caps: number[] = [];
+    for (const [value, count] of [[total, 1], [perVideo, videos]] as const) {
+        if (value === undefined) continue;
+        if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || !Number.isFinite(value * count)) return;
+        caps.push(value * count);
+    }
+    if (withinOutput === true) caps.push(seconds);
+    else if (withinOutput !== undefined && withinOutput !== false) return;
+    if (caps.length) return Math.min(...caps);
 }

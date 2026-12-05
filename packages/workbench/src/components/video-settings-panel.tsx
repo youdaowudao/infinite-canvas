@@ -144,13 +144,23 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, references, 
             {!mismatch && mainRelay ? <div className="space-y-1 border-t pt-3 text-xs" style={{ borderColor: theme.node.stroke, color: theme.node.muted }}>
                 {price ? <>
                     <div className="flex items-center justify-between gap-2">
-                        <span>预估费用</span><span className="text-sm font-medium tabular-nums" style={{ color: theme.node.text }}>{Number(price.total.toPrecision(15))}</span>
+                        <span>{price.reference ? "最高预计冻结" : "预估费用"}</span><span className="text-sm font-medium tabular-nums" style={{ color: theme.node.text }}>{price.total === undefined ? "暂无法确定" : `${price.reference ? "≈" : ""}${formatVideoPrice(price.total)}`}</span>
                     </div>
-                    <div className="text-right">目录金额 {price.amount}/{price.unit === "per_output_second" ? "输出秒" : "条"} · 以主站实际计费为准</div>
+                    {price.reference ? <>
+                        <div className="flex items-center justify-between gap-2"><span>基础费用</span><span className="text-right tabular-nums">{formatVideoPrice(price.baseTotal)}（{formatVideoPrice(price.amount)}/{price.unit === "per_output_second" ? "输出秒" : "条"}）</span></div>
+                        <div className="flex items-center justify-between gap-2"><span>参考附加价</span><span className="tabular-nums">{formatVideoPrice(price.reference.amount)}/参考秒</span></div>
+                        {price.reference.maximum !== undefined ? <div className="flex items-center justify-between gap-2"><span>参考附加费上限</span><span className="text-right tabular-nums">≈{formatVideoPrice(price.reference.maximum)}（最多 {formatVideoPrice(price.reference.seconds!)} 秒）</span></div> : <div>目录未提供可确定的参考计费上界。</div>}
+                        <div className="text-right">按目录估算，实际冻结与实扣以主站为准。</div>
+                    </> : <div className="text-right">目录金额 {price.amount}/{price.unit === "per_output_second" ? "输出秒" : "条"} · 以主站实际计费为准</div>}
                 </> : <span>{hasCatalog ? "目录暂未提供可确定的当前费用，可刷新模型列表；费用以主站为准。" : "暂未取得规格目录，可自定义尝试；实际支持与费用以主站为准。"}</span>}
             </div> : null}
         </div>
     );
+}
+
+function formatVideoPrice(value: number) {
+    const rounded = Number(value.toPrecision(15));
+    return Number.isFinite(rounded) ? rounded : value;
 }
 
 export function videoResolutionLabel(value: string) {

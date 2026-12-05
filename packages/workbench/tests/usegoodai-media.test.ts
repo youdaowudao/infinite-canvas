@@ -171,6 +171,112 @@ test("目录保留组合报价与扩展字段，按完整组合计价且不混�
     assert.equal(videoCatalogPrice(matchingVideoCombinations(catalog, "720p", 3, { images: 1, videos: 0, audios: 0 }, "frames"), 3, { images: 1, videos: 0, audios: 0 }, "frames"), undefined);
 });
 
+const dynamicVideoPrice = { unit: "per_output_second", amount: .53, reference_billing_mode: "reference_seconds", reference_price_per_second: .30 };
+const videoPriceReferences = { images: 0, videos: 2, audios: 0 };
+function videoPriceCombination(price: NonNullable<VideoRelaySpec["combinations"][number]["price"]> = dynamicVideoPrice, limits?: unknown): VideoRelaySpec["combinations"][number] {
+    return {
+        resolution: "720p", seconds: { min: 1, max: 60 }, price,
+        references: { min_videos: 1, max_videos: 9, max_images: 2, max_audios: 1, max_total: 12, upstream_duration_limits: limits },
+    };
+}
+
+test("动态目录保留新字段，基础价与参考价已含倍率且只用本组合计费上界", () => {
+    const cases = [
+        { limits: { video_total_max_seconds: 30, video_max_seconds: 10, video_total_le_output: true }, cap: 6 },
+        { limits: { video_total_max_seconds: 30 }, cap: 30 },
+        { limits: { video_max_seconds: 10 }, cap: 20 },
+        { limits: { video_total_le_output: true }, cap: 6 },
+        { limits: { video_total_max_seconds: 30, video_max_seconds: 10, video_total_le_output: false }, cap: 20 },
+        { limits: { video_max_seconds: 2.5 }, cap: 5 },
+        { limits: { video_max_seconds: 10, video_min_seconds: .5, audio_total_max_seconds: 1 }, cap: 20 },
+    ];
+    for (const { limits, cap } of cases) {
+        const catalog = videoRelaySpecSchema.parse({ protocol: "openai_video_relay", combinations: [videoPriceCombination(dynamicVideoPrice, limits)] });
+        assert.deepEqual(catalog.combinations[0].price, dynamicVideoPrice);
+        assert.deepEqual(catalog.combinations[0].references.upstream_duration_limits, limits);
+        const price = videoCatalogPrice(catalog.combinations, 6, videoPriceReferences)!;
+        assert.equal(price.baseTotal, 3.18);
+        assert.deepEqual(price.reference, { amount: .30, seconds: cap, maximum: .30 * cap });
+        assert.equal(price.total, 3.18 + .30 * cap);
+    }
+    const capped = videoPriceCombination(dynamicVideoPrice, { video_total_max_seconds: 30, video_max_seconds: 10 });
+    assert.equal(videoCatalogPrice([capped], 6, { ...videoPriceReferences, videos: 9 })?.reference?.seconds, 30);
+});
+
+test("动态按条基础价、免费参考及零倍率目录均保留明确零金额", () => {
+    const limits = { video_total_le_output: true };
+    for (const [unit, amount, referenceAmount, base, maximum] of [
+        ["per_item", 2, .30, 2, 1.8],
+        ["per_item", 2, 0, 2, 0],
+        ["per_output_second", 0, 0, 0, 0],
+    ] as const) {
+        const combo = videoPriceCombination({ ...dynamicVideoPrice, unit, amount, reference_price_per_second: referenceAmount }, limits);
+        const price = videoCatalogPrice([combo], 6, videoPriceReferences)!;
+        assert.equal(price.baseTotal, base);
+        assert.equal(Number(price.reference!.maximum!.toPrecision(15)), maximum);
+        assert.equal(Number(price.total!.toPrecision(15)), base + maximum);
+    }
+    const hugeCap = videoCatalogPrice([videoPriceCombination({ ...dynamicVideoPrice, unit: "per_item", amount: 2, reference_price_per_second: 0 }, { video_total_max_seconds: Number.MAX_VALUE })], 6, videoPriceReferences)!;
+    assert.equal(hugeCap.reference?.seconds, Number.MAX_VALUE);
+    assert.equal(hugeCap.total, 2);
+});
+
+test("动态缺失或异常上界只返回已知基础与参考单价，不把未知当零", () => {
+    for (const limits of [undefined, null, [], "6", {}, { video_total_le_output: false }, { video_min_seconds: 1, audio_total_max_seconds: 8 },
+        ...[0, -1, NaN, Infinity, "10", null].map((value) => ({ video_max_seconds: value, video_total_le_output: true })),
+        { video_total_max_seconds: 0, video_total_le_output: true }, { video_max_seconds: Number.MAX_VALUE }, { video_total_le_output: "true" }]) {
+        const price = videoCatalogPrice([videoPriceCombination(dynamicVideoPrice, limits)], 6, videoPriceReferences)!;
+        assert.equal(price.baseTotal, 3.18);
+        assert.deepEqual(price.reference, { amount: .30, seconds: undefined, maximum: undefined });
+        assert.equal(price.total, undefined);
+    }
+    const free = videoCatalogPrice([videoPriceCombination({ ...dynamicVideoPrice, reference_price_per_second: 0 })], 6, videoPriceReferences)!;
+    assert.equal(free.reference?.amount, 0);
+    assert.equal(free.total, undefined);
+});
+
+test("多个候选逐个计算，不混合固定动态模式、参考价或限制", () => {
+    const first = videoPriceCombination(dynamicVideoPrice, { video_total_le_output: true });
+    for (const other of [
+        videoPriceCombination({ unit: "per_output_second", amount: .53 }),
+        videoPriceCombination({ ...dynamicVideoPrice, reference_price_per_second: .31 }, { video_total_le_output: true }),
+        videoPriceCombination(dynamicVideoPrice, { video_total_max_seconds: 30 }),
+        videoPriceCombination(dynamicVideoPrice),
+        { ...first, references: { ...first.references, min_videos: undefined } },
+    ]) assert.equal(videoCatalogPrice([first, other], 6, videoPriceReferences), undefined);
+    const equivalent = videoPriceCombination(dynamicVideoPrice, { video_max_seconds: 3 });
+    assert.equal(videoCatalogPrice([first, equivalent], 6, videoPriceReferences)?.total, 4.98);
+    const unknown = videoPriceCombination(dynamicVideoPrice);
+    assert.equal(videoCatalogPrice([unknown, unknown], 6, videoPriceReferences)?.total, undefined);
+});
+
+test("旧固定有参和V2V按原目录报价，不推断动态或叠加另一个无参价", () => {
+    for (const price of [{ unit: "per_item", amount: 9.8 }, { unit: "per_item", amount: 0 }, { unit: "per_item", amount: Number.MAX_VALUE }, { unit: "per_output_second", amount: .53, reference_billing_mode: "", reference_price_per_second: 9 }]) {
+        const quote = videoCatalogPrice([videoPriceCombination(price)], 6, videoPriceReferences)!;
+        assert.equal(quote.total, price.unit === "per_item" ? price.amount : 3.18);
+        assert.equal(quote.reference, undefined);
+    }
+});
+
+test("未知模式、非法价格、计数和溢出不产生误导估价", () => {
+    const limits = { video_total_le_output: true };
+    for (const price of [
+        { ...dynamicVideoPrice, reference_billing_mode: "future" },
+        { ...dynamicVideoPrice, reference_billing_mode: null },
+        { ...dynamicVideoPrice, unit: "future" },
+        ...[undefined, null, "0", -1, NaN, Infinity].map((value) => ({ ...dynamicVideoPrice, reference_price_per_second: value })),
+        ...[-1, NaN, Infinity, Number.MAX_VALUE].map((amount) => ({ ...dynamicVideoPrice, amount })),
+        { ...dynamicVideoPrice, reference_price_per_second: Number.MAX_VALUE },
+        { ...dynamicVideoPrice, unit: "per_item", amount: Number.MAX_VALUE, reference_price_per_second: Number.MAX_VALUE / 6 },
+    ]) assert.equal(videoCatalogPrice([videoPriceCombination(price, limits)], 6, videoPriceReferences), undefined);
+    const combo = videoPriceCombination(dynamicVideoPrice, limits);
+    for (const seconds of [0, -1, .5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) assert.equal(videoCatalogPrice([combo], seconds, videoPriceReferences), undefined);
+    for (const videos of [0, -1, .5, NaN, Infinity]) assert.equal(videoCatalogPrice([combo], 6, { ...videoPriceReferences, videos }), undefined);
+    assert.equal(videoCatalogPrice([combo], 6), undefined);
+    assert.equal(videoCatalogPrice([], 6, videoPriceReferences), undefined);
+    assert.equal(videoCatalogPrice([videoPriceCombination({ ...dynamicVideoPrice, reference_price_per_second: Number.MIN_VALUE }, { video_total_max_seconds: .1 })], 6, videoPriceReferences), undefined);
+});
+
 test("目录约束已声明的完整与部分规格，未声明的能力可尝试且不换档", () => {
     const noRefs = { images: 0, videos: 0, audios: 0 };
     const catalog = (seconds: VideoRelaySpec["combinations"][number]["seconds"]): VideoRelaySpec => ({
