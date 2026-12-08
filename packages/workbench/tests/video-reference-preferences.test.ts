@@ -439,8 +439,8 @@ test("后台发布模型对象后，较新懒读回执仍更新当前对象并�
     const preparing = prepareVideoGeneration(value, "test", [{ ...image, url: "data:image/png;base64,YQ==" }], { protectVideoMode: true });
     await new Promise((resolve) => setTimeout(resolve, 0));
     cacheUseGoodAIVideoSpecs([oldModel], new Map([[oldModel.name, spec]]), oldVersion);
-    const published = { ...oldModel };
-    copyUseGoodAIVideoSpecs([oldModel], [published]);
+    const published = { ...oldModel, videoSpec: spec };
+    cacheUseGoodAIVideoSpecs([published], new Map([[oldModel.name, spec]]), oldVersion);
     useConfigStore.setState({ config: { ...value, channels: [{ ...value.channels[0], groups: [{ ...value.channels[0].groups[0], models: [published] }] }] } });
     const forbidden = { ...spec, combinations: [{ ...spec.combinations[0], references: { ...spec.combinations[0].references, allow_image_base64: false } }] };
     respond(new Map([[oldModel.name, forbidden]]));

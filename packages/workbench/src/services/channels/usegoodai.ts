@@ -158,6 +158,8 @@ export async function refreshUseGoodAIModels() {
                     if (accountCurrent()) {
                         if (revision === visibilityRevision) setVisible(saved);
                         else await reloadManagedChannels(accountCurrent);
+                        const published = useConfigStore.getState().config.channels.find((item) => item.id === channel.id)?.groups[0];
+                        if (published?.apiKey === group.apiKey && videoModels) cacheUseGoodAIVideoSpecs(published.models, videoModels, version);
                     }
                 }
             } catch {
@@ -424,7 +426,7 @@ export async function connectUseGoodAI(data: UseGoodAIConnect, guard: AccountGua
             changes?.postMessage(null);
         });
     } catch {
-        return active() ? "STORAGE_FAILED" : "CANCELLED";
+        return !active() ? "CANCELLED" : !catalogCurrent() ? "CONNECTION_CHANGED" : "STORAGE_FAILED";
     }
 }
 

@@ -99,6 +99,10 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel }: {
         const next = [...refreshed, ...names.filter((name) => !active.models.some((model) => model.name === name))
             .map((name) => network.kind === "browser" ? detectUseGoodAIModel(name, videoModels, [...savedScripts, ...pluginScripts]) : detectChannelModel(name))];
         if (JSON.stringify(next) !== JSON.stringify(active.models)) onChange({ ...current, groups: current.groups.map((item) => item.id === groupId ? { ...item, models: next } : item) });
+        if (network.kind === "browser" && videoModels && version !== undefined) {
+            const published = useConfigStore.getState().config.channels.find((item) => item.id === channel.id)?.groups.find((item) => item.id === groupId);
+            if (published && published.apiKey === active.apiKey) cacheUseGoodAIVideoSpecs(published.models, videoModels, version);
+        }
         setSearch("");
     };
     const addManual = () => {
@@ -122,7 +126,7 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel }: {
             const models = [...new Set(await channels.listModels(channel, group!, network.kind === "browser" ? "openai" : listFormat, controller.signal, (names) => { videoModels = names; }))];
             if (controller.signal.aborted) return;
             const currentGroup = useConfigStore.getState().config.channels.find((item) => item.id === channel.id)?.groups.find((item) => item.id === groupId);
-            if (network.kind === "browser" && videoModels && currentGroup?.apiKey === group?.apiKey) cacheUseGoodAIVideoSpecs(currentGroup.models, videoModels, version);
+            if (network.kind === "browser" && videoModels && currentGroup && currentGroup.apiKey === group?.apiKey) cacheUseGoodAIVideoSpecs(currentGroup.models, videoModels, version);
             if (!models.length) {
                 toast.info("未获取到可用模型", workbenchMessageOptions.info);
             } else if (models.length > 5) {
