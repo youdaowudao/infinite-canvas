@@ -7,6 +7,7 @@ import { isUseGoodAIManagedId } from "../../constant/usegoodai";
 import { defaultCallScriptId } from "../../lib/model-utils";
 import { findModelGroup, useConfigStore } from "../../stores/use-config-store";
 import { network } from "../network/runtime";
+import { callScriptSource } from "../../stores/use-call-script-store";
 
 const recoveredSpecs = new WeakMap<ChannelModel, VideoRelaySpec | null>();
 
@@ -18,7 +19,8 @@ export function cachedUseGoodAIVideoSpec(model: ChannelModel | undefined) {
 export function getUseGoodAIVideoCatalog(model: ChannelModel | undefined) {
     const defaultScript = model && defaultCallScriptId(model.name, "video");
     const script = model?.scriptId ?? defaultScript;
-    const spec = script === "usegoodai-video" || (network?.kind === "browser" && script === defaultScript) ? cachedUseGoodAIVideoSpec(model) : undefined;
+    if (script && callScriptSource(script) !== "builtin") return { spec: undefined, mainRelay: false };
+    const spec = script === "usegoodai-video" || (network?.kind === "browser" && script === defaultScript && callScriptSource("usegoodai-video") === "builtin") ? cachedUseGoodAIVideoSpec(model) : undefined;
     return { spec, mainRelay: script === "usegoodai-video" || Boolean(spec) };
 }
 

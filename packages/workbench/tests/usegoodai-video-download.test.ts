@@ -225,11 +225,58 @@ test("真实 model.call.finished 失败事件对内嵌 Data URL 脱敏，调用�
     assert.match(events.at(-1).errorMessage, /Done\.$/);
 });
 
+test("同 ID 自定义视频不被目录中继或内置素材上传分支接管", async (t) => {
+    t.mock.method(axios, "request", async () => { assert.fail("不应发内置请求"); });
+    for (const scriptId of ["grok-video-generations", "usegoodai-video"]) {
+        setup(scriptId);
+        const custom = { ...builtinCallScripts.find((item) => item.id === scriptId)!, source: 'async function main(params) { return { id: "custom-task" }; }' };
+        useCallScriptStore.setState({ scripts: [custom] });
+        const config = structuredClone(useConfigStore.getState().config);
+        config.videoModel = "group::" + model;
+        config.videoSeconds = "6.5";
+        config.channels[0].groups[0].models[0].videoSpec = spec;
+        useConfigStore.setState({ config });
+        const task = await createVideoGenerationTask(config, "test", [], { beforeSubmit: async () => { assert.fail("不能进入内置上传分支"); } });
+        assert.equal(task.id, "custom-task");
+        assert.equal(task.scriptId, scriptId);
+        assert.equal(task.script, custom.source);
+    }
+    useCallScriptStore.setState({ scripts: [] });
+});
 
+test("Grok 图片编辑保留同 ID 自定义来源，目标脚本被覆盖也不自动切换", async (t) => {
+    const { requestGeneration } = await import("../src/services/api/image");
+    t.after(() => useCallScriptStore.setState({ scripts: [], pluginScripts: [] }));
+    let requests = 0;
+    t.mock.method(axios, "request", async (request: any) => {
+        requests++;
+        assert.equal(request.url, "https://api.usegoodai.com/v1/images/edits");
+        assert.deepEqual(request.data.image, { type: "image_url", url: "https://example.com/reference.png" });
+        return { data: { data: [{ url: "https://example.com/builtin.png" }] }, status: 200, headers: {}, config: request };
+    });
+    for (const field of ["scripts", "pluginScripts"] as const) {
+        for (const overriddenId of ["grok-image", "openai-image"]) {
+            setup("grok-image");
+            const custom = { ...builtinCallScripts.find((item) => item.id === overriddenId)!, source: 'async function main() { return ["https://example.com/custom.png"]; }' };
+            useCallScriptStore.setState({ scripts: [], pluginScripts: [], [field]: [custom] });
+            const config = structuredClone(useConfigStore.getState().config);
+            config.model = "group::grok-imagine-image-2.0";
+            config.channels[0].groups[0].models = [{ name: "grok-imagine-image-2.0", capability: "image", scriptId: "grok-image" }];
+            useConfigStore.setState({ config });
+            const result = await requestGeneration(config, "test", undefined, [{ url: "https://example.com/reference.png" }]);
+            assert.equal(result[0].dataUrl, overriddenId === "grok-image" ? "https://example.com/custom.png" : "https://example.com/builtin.png");
+        }
+    }
+    assert.equal(requests, 2);
+});
 
-
-
-
+test("通用视频被自定义覆盖时，默认 Grok 不显示或误用中继规格", async () => {
+    const { getUseGoodAIVideoCatalog } = await import("../src/services/api/usegoodai-video-references");
+    const custom = { ...builtinCallScripts.find((item) => item.id === "usegoodai-video")!, source: "async function main() {}" };
+    useCallScriptStore.setState({ scripts: [custom] });
+    assert.deepEqual(getUseGoodAIVideoCatalog({ name: model, capability: "video", scriptId: "grok-video-generations", videoSpec: spec }), { spec: undefined, mainRelay: false });
+    useCallScriptStore.setState({ scripts: [] });
+});
 
 test("已保存手工 Web Nano 在装载用的统一构造路径修正，自定义保留", () => {
     const channel = createModelChannel({ baseUrl: "https://api.usegoodai.com", groups: [{ id: "g", name: "g", apiKey: "fake", models: [
@@ -241,7 +288,11 @@ test("已保存手工 Web Nano 在装载用的统一构造路径修正，自定�
     useCallScriptStore.setState({ scripts: [], removedBuiltinIds: [], pluginScripts: [] });
 });
 
-
+test("新单不适用检查不阻断旧任务快照续查", async () => {
+    const call = { ...setup("wan-video"), script: 'async function main() { return { status: "pending" }; }' };
+    assert.deepEqual(await adapter.queryVideoTask({ call, taskId }), { status: "pending" });
+    await assert.rejects(adapter.createVideoTask({ call: callFor("wan-video"), prompt: "test", images: [], options: {} as never }), { code: "MODEL_PARAMETER_INVALID" });
+});
 
 test("公开成片直接保留原 URL，不使用模型 Key 下载", async (t) => {
     const call = setup();
@@ -251,3 +302,112 @@ test("公开成片直接保留原 URL，不使用模型 Key 下载", async (t) =
     assert.deepEqual(await adapter.queryVideoTask({ call, taskId }), { status: "completed", result: { url, mimeType: "video/mp4" } });
 });
 
+const guard = { isCurrent: () => true };
+const connection = { accountId: "1", groupId: "1", groupName: "test", apiKey: "test-key", purpose: "image" as const, protocol: "model-list" as const, modelId: "nano-banana-2" };
+const managedId = "usegoodai-managed:1:1";
+const spec: VideoRelaySpec = { protocol: "openai_video_relay", combinations: [{ resolution: "720p", seconds: { values: [6] }, references: { max_images: 1, max_videos: 0, max_audios: 0, max_total: 1 } }] };
+async function reconnect() {
+    return connectUseGoodAI(connection, guard, await readUseGoodAISnapshot("1", "1", "image"));
+}
+async function savedModel(name: string) {
+    return (await readUseGoodAIAccount("1")).channels[0].groups[0].models.find((item) => item.name === name)!;
+}
+
+test("显式画图目标重连保留手选，隐藏默认不提前失败；视频自动与手选分别合并", async () => {
+    await new Promise<void>((resolve, reject) => {
+        const request = indexedDB.open("infinite-canvas-v1", 1);
+        request.onupgradeneeded = () => request.result.createObjectStore("channels");
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+            const tx = request.result.transaction("channels", "readwrite");
+            tx.objectStore("channels").put([], "channels");
+            tx.oncomplete = () => { request.result.close(); resolve(); };
+        };
+    });
+    catalogNames = [connection.modelId, model];
+    catalogSpecs = new Map([[model, spec]]);
+    await activateUseGoodAIAccount("1", guard);
+    assert.equal(await connectUseGoodAI(connection, guard), undefined);
+    const imageScript = { ...builtinCallScripts.find((item) => item.id === "openai-image")!, id: "custom-image" };
+    useCallScriptStore.setState({ scripts: [imageScript], removedBuiltinIds: ["usegoodai-responses-image"] });
+    await selectUseGoodAIModelScript(managedId, { ...await savedModel(connection.modelId), scriptId: imageScript.id });
+    assert.equal(await reconnect(), undefined);
+    assert.equal((await savedModel(connection.modelId)).scriptId, imageScript.id);
+    assert.equal((await savedModel(model)).scriptId, "usegoodai-video");
+    catalogSpecs = new Map();
+    assert.equal(await reconnect(), undefined);
+    assert.equal((await savedModel(model)).scriptId, "grok-video-generations");
+    for (const scriptId of ["grok2api-video", "seedance-video"]) {
+        await selectUseGoodAIModelScript(managedId, { ...await savedModel(model), scriptId });
+        catalogSpecs = new Map([[model, spec]]);
+        assert.equal(await reconnect(), undefined);
+        assert.equal((await savedModel(model)).scriptId, scriptId);
+        assert.deepEqual((await savedModel(model)).videoSpec, spec);
+    }
+    await selectUseGoodAIModelScript(managedId, { ...await savedModel(model), scriptId: "grok-video-generations" });
+    const overriddenRelay = { ...builtinCallScripts.find((item) => item.id === "usegoodai-video")!, source: "async function main() {}" };
+    useCallScriptStore.setState({ scripts: [imageScript, overriddenRelay] });
+    assert.equal(await reconnect(), undefined);
+    assert.equal((await savedModel(model)).scriptId, "grok-video-generations");
+    useCallScriptStore.setState({ scripts: [imageScript] });
+    await selectUseGoodAIModelScript(managedId, { ...await savedModel(model), scriptId: "seedance-video" });
+    const textConnection = { ...connection, purpose: "text" as const, protocol: "responses" as const, modelId: "gpt-test" };
+    catalogNames.push(textConnection.modelId);
+    assert.equal(await connectUseGoodAI(textConnection, guard, await readUseGoodAISnapshot("1", "1", "text")), undefined);
+    assert.equal((await savedModel(textConnection.modelId)).scriptId, "openai-text");
+    assert.equal((await savedModel(model)).scriptId, "seedance-video");
+    useCallScriptStore.setState({ scripts: [], removedBuiltinIds: [] });
+});
+
+test("主站成片仅在顶层 INVALID_API_KEY 时记录原 Key 失效，嵌套上游 401 不误标", async (t) => {
+    const call = { ...callFor("grok2api-video"), groupId: managedId };
+    t.mock.method(axios, "request", async (request: any) => ({ data: completed(), status: 200, headers: {}, config: request }));
+    const mock = t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({ error: { code: "invalid_api_key", message: "upstream" } }), { status: 401 }));
+    await assert.rejects(adapter.queryVideoTask({ call, taskId }), { code: "MODEL_INVALID_KEY" });
+    assert.equal((await readUseGoodAIAccount("1")).invalidChannelIds?.includes(managedId) ?? false, false);
+    mock.mock.mockImplementation(async () => new Response(JSON.stringify({ code: "INVALID_API_KEY", message: "gateway" }), { status: 401 }));
+    await assert.rejects(adapter.queryVideoTask({ call, taskId }), { code: "MODEL_AUTH" });
+    assert.ok((await readUseGoodAIAccount("1")).invalidChannelIds?.includes(managedId));
+});
+
+test("受管首次导入不把 Nano 或 Gemini 自动接到同 ID 覆盖脚本", async (t) => {
+    t.after(() => useCallScriptStore.setState({ scripts: [], pluginScripts: [] }));
+    for (const [index, field] of ["scripts", "pluginScripts"].entries()) {
+        const replacements = ["usegoodai-responses-image", "openai-image"].map((id) => ({ ...builtinCallScripts.find((script) => script.id === id)!, source: 'async function main() { return ["https://example.com/custom.png"]; }' }));
+        useCallScriptStore.setState({ scripts: [], pluginScripts: [], [field]: replacements });
+        const accountId = String(index + 2);
+        catalogNames = ["nano-banana-2", "gemini-image-preview"];
+        catalogSpecs = new Map();
+        await activateUseGoodAIAccount(accountId, guard);
+        assert.equal(await connectUseGoodAI({ ...connection, accountId }, guard), "NO_USABLE_MODELS");
+        assert.equal((await readUseGoodAIAccount(accountId)).channels.length, 0);
+    }
+});
+
+test("受管新 Nano 使用可用兼容内置脚本，不接入被覆盖的旧默认", async (t) => {
+    t.after(() => useCallScriptStore.setState({ scripts: [], pluginScripts: [] }));
+    for (const [index, field] of ["scripts", "pluginScripts"].entries()) {
+        const custom = { ...builtinCallScripts.find((script) => script.id === "gemini-image")!, source: "async function main() { return []; }" };
+        useCallScriptStore.setState({ scripts: [], pluginScripts: [], [field]: [custom] });
+        const accountId = String(index + 4);
+        catalogNames = ["nano-banana-2"];
+        catalogSpecs = new Map();
+        await activateUseGoodAIAccount(accountId, guard);
+        assert.equal(await connectUseGoodAI({ ...connection, accountId }, guard), undefined);
+        assert.equal((await readUseGoodAIAccount(accountId)).channels[0].groups[0].models[0].scriptId, "usegoodai-responses-image");
+    }
+});
+
+test("显式 Responses 文本接入拒绝被覆盖的强制脚本，不写入渠道", async (t) => {
+    t.after(() => useCallScriptStore.setState({ scripts: [], pluginScripts: [] }));
+    for (const [index, field] of ["scripts", "pluginScripts"].entries()) {
+        const custom = { ...builtinCallScripts.find((script) => script.id === "openai-text")!, source: "async function main() { return 'custom'; }" };
+        useCallScriptStore.setState({ scripts: [], pluginScripts: [], [field]: [custom] });
+        const accountId = String(index + 6);
+        catalogNames = ["gpt-test"];
+        catalogSpecs = new Map();
+        await activateUseGoodAIAccount(accountId, guard);
+        assert.equal(await connectUseGoodAI({ ...connection, accountId, purpose: "text", protocol: "responses", modelId: "gpt-test" }, guard), "NO_USABLE_MODELS");
+        assert.equal((await readUseGoodAIAccount(accountId)).channels.length, 0);
+    }
+});

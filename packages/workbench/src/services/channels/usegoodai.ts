@@ -6,8 +6,8 @@ import {
     isUseGoodAIManagedId, USEGOODAI_API_URL, USEGOODAI_DEFAULT_IMAGE_MODEL,
     useGoodAIAccountId, useGoodAIChannelId, type UseGoodAIPurpose,
 } from "@workbench/constant/usegoodai";
-import { detectUseGoodAIModel, normalizeUseGoodAIModel } from "@workbench/lib/model-utils";
-import { callScriptsReady, callScriptsLoaded, callScriptSource, useCallScriptStore } from "@workbench/stores/use-call-script-store";
+import { defaultCallScriptId, detectUseGoodAIModel, normalizeUseGoodAIModel, useGoodAIScriptIssue } from "@workbench/lib/model-utils";
+import { callScriptsReady, callScriptsLoaded, callScriptSource, listCallScripts, useCallScriptStore } from "@workbench/stores/use-call-script-store";
 import { createModelChannel, decodeGroupModel, encodeGroupModel, getModelConfigIssue, showUseGoodAIChannels, useConfigStore } from "@workbench/stores/use-config-store";
 import { channels } from "./runtime";
 import { openUseGoodAIAccount, readUseGoodAIAccount, readUseGoodAILegacyTarget, updateLegacyUseGoodAIAccount, updateUseGoodAIAccount, type AccountGuard, type LegacyImportSnapshot, type UseGoodAIAccount } from "./usegoodai-storage";
@@ -283,7 +283,9 @@ export async function connectUseGoodAI(data: UseGoodAIConnect, guard: AccountGua
             return "MODEL_LIST_FAILED";
         }
         if (!active()) return "CANCELLED";
-        if (purpose ? !preferredModel(channel, purpose, modelId) : !group.models.length) return "NO_USABLE_MODELS";
+        if (!group.models.length || (modelId && !names.includes(modelId))) return "NO_USABLE_MODELS";
+        // 最终脚本检查在合并后执行，否则隐藏默认脚本会挡住有效的手选脚本。
+        if (purpose && !group.models.some((item) => item.capability === purpose && (!modelId || item.name === modelId))) return "NO_USABLE_MODELS";
     };
     try {
         await callScriptsReady;
@@ -333,8 +335,18 @@ export async function connectUseGoodAI(data: UseGoodAIConnect, guard: AccountGua
                 }
                 const merged = new Map(group.models.map((item) => [item.name, item]));
                 for (const item of previous?.models ?? []) {
-                    if (item.name !== modelId && names.includes(item.name) && item.capability !== "video" && merged.get(item.name)?.capability !== "video" && (!purpose || purpose === "text" || item.capability === "text")) {
-                        merged.set(item.name, normalizeUseGoodAIModel(item, [...useCallScriptStore.getState().scripts, ...useCallScriptStore.getState().pluginScripts]));
+                    const fresh = merged.get(item.name);
+                    if (!fresh || (purpose === "text" && item.name === modelId)) continue;
+                    const customScripts = [...useCallScriptStore.getState().scripts, ...useCallScriptStore.getState().pluginScripts];
+                    const custom = customScripts.some((script) => script.id === item.scriptId);
+                    const automatic = !custom && (!item.scriptId || item.scriptId === defaultCallScriptId(item.name, item.capability) ||
+                        (item.capability === "video" && item.scriptId === "usegoodai-video"));
+                    const protectedChoice = fresh.capability === item.capability && !automatic;
+                    const previousProtection = item.name !== modelId && item.capability !== "video" && fresh.capability !== "video" &&
+                        (!purpose || purpose === "text" || item.capability === "text");
+                    if (protectedChoice || previousProtection) {
+                        const { videoSpec: _previousSpec, ...previousModel } = item;
+                        merged.set(item.name, normalizeUseGoodAIModel({ ...previousModel, ...(fresh.videoSpec ? { videoSpec: fresh.videoSpec } : {}) }, customScripts));
                     }
                 }
                 group.models = [...merged.values()];
@@ -412,6 +424,8 @@ export async function selectUseGoodAIGroup(id: string, purpose: UseGoodAIPurpose
 export async function selectUseGoodAIModelScript(id: string, model: ChannelModel) {
     const accountId = useGoodAIAccountId(id);
     if (!accountId || activeAccount !== accountId) return;
+    const issue = useGoodAIScriptIssue(model.name, listCallScripts().find((script) => script.id === model.scriptId), callScriptSource(model.scriptId ?? "") === "builtin");
+    if (issue) throw new ModelExecutionError("MODEL_PARAMETER_INVALID", issue);
     const signal = modelAuthority.signal;
     const guard = { signal, isCurrent: () => !signal.aborted };
     const saved = await updateUseGoodAIAccount(accountId, guard, (record) => {

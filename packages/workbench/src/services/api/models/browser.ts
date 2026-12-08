@@ -18,6 +18,7 @@ import { uploadUseGoodAIReferences } from "../usegoodai-media";
 import { useWorkspaceConfigStore, workspaceConfigWrites } from "@workbench/stores/use-workspace-config-store";
 import { readMediaBlob } from "@workbench/services/file-storage";
 import { assertUseGoodAIConnection, getUseGoodAIAccountSignal } from "@workbench/services/channels/usegoodai";
+import { useGoodAIScriptIssue } from "@workbench/lib/model-utils";
 
 type ModelReference = { kind: "image"; media: ModelMediaInput } | { kind: "media"; media: ModelMediaInput; temporaryUrls: Map<string, Blob> };
 
@@ -131,6 +132,10 @@ async function downloadGrokVideo(call: ModelCall, url: string, options: ModelReq
 }
 
 export function createBrowserModels(): ModelAdapter {
+    const assertSupported = (call: ModelCall) => {
+        const issue = useGoodAIScriptIssue(call.model, { id: call.scriptId, source: call.script }, callScriptSource(call.scriptId) === "builtin");
+        if (issue) throw new ModelExecutionError("MODEL_PARAMETER_INVALID", issue);
+    };
     return observeModels({
         async fetchText(config, _protocol, url, init) {
             const signal = withAccountSignal(config.groupId, init?.signal);
@@ -151,12 +156,14 @@ export function createBrowserModels(): ModelAdapter {
             }
         },
         async generateImages({ call, images, ...request }, options) {
+            assertSupported(call);
             const run = await browserRun(call, options);
             return executeModel({ ...run, ...request, action: "image", inputs: async (signal) => ({
                 images: await readReferences(images.map((media) => ({ media, kind: "image" as const })), signal),
             }) }, createBrowserScriptHost(run.signal, run.config));
         },
         async generateText({ call, messages }, { signal, onEvent }) {
+            assertSupported(call);
             const run = await browserRun(call, { signal });
             return executeModel({ ...run, action: "text", onDelta: (text) => onEvent({ type: "text", text }), inputs: async (signal) => {
                 const images = await readReferences(messages.flatMap((message) => typeof message.content === "string" ? [] : message.content.flatMap((part) => part.type === "image_url" ? [{ media: part.image_url, kind: "image" as const }] : [])), signal);
@@ -165,10 +172,12 @@ export function createBrowserModels(): ModelAdapter {
             } }, createBrowserScriptHost(run.signal, run.config));
         },
         async generateAudio({ call, ...request }, options) {
+            assertSupported(call);
             const run = await browserRun(call, options);
             return executeModel({ ...run, ...request, action: "audio" }, createBrowserScriptHost(run.signal, run.config));
         },
         async createVideoTask({ call, images, videos, audios, ...request }, options) {
+            assertSupported(call);
             const temporaryUrls = new Map<string, Blob>();
             let requestStarted = false;
             let runSignal: AbortSignal | undefined;
