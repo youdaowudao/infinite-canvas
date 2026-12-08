@@ -10,6 +10,7 @@
     "call-scripts",
     "call-script-packages",
     "builtin-call-scripts",
+    "usegoodai-video-reference-preferences",
     "plugin-development"
   ]
 }
