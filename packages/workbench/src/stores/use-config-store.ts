@@ -40,6 +40,7 @@ export type AiConfig = {
     videoGenerateAudio: string;
     videoWatermark: string;
     videoMode: string;
+    videoReferenceModes?: Record<string, "frames" | "reference">;
     systemPrompt: string;
     reasoningEffort: ReasoningEffort;
     models: string[];
@@ -186,6 +187,7 @@ export function getModelConfigIssue(config: AiConfig, value: string, scripts: Ca
 
 let setSessionConfig: StoreApi<ConfigStore>["setState"];
 type PersistedConfig = Pick<ConfigStore, "config" | "textModelPreferenceRevision" | "legacyTextPreferenceMigrated">;
+const configStorage = createJSONStorage<PersistedConfig>(() => localStorage);
 const persistConfig = persist<ConfigStore, [], [], PersistedConfig>(
     (set) => ({
         config: defaultConfig,
@@ -209,7 +211,7 @@ const persistConfig = persist<ConfigStore, [], [], PersistedConfig>(
     }),
     {
         name: CONFIG_STORE_KEY,
-        storage: createJSONStorage(() => localStorage),
+        storage: configStorage,
         version: 3,
         partialize: (state) => ({ legacyTextPreferenceMigrated: state.legacyTextPreferenceMigrated, textModelPreferenceRevision: state.textModelPreferenceRevision, config: {
             ...state.config, channels: [], models: [], apiKey: "", baseUrl: "",
@@ -221,7 +223,7 @@ const persistConfig = persist<ConfigStore, [], [], PersistedConfig>(
             return { ...current, textModelPreference: preferences?.textModel ?? "",
                 legacyTextPreferenceMigrated: saved?.legacyTextPreferenceMigrated ?? false,
                 textModelPreferenceRevision: saved?.textModelPreferenceRevision,
-                config: { ...defaultConfig, ...preferences, channels: [], models: [] } };
+                config: { ...defaultConfig, ...preferences, videoReferenceModes: validVideoReferenceModes(preferences?.videoReferenceModes), channels: [], models: [] } };
         },
     },
 );
@@ -271,6 +273,27 @@ export function defaultVideoReferenceMode(config: AiConfig, value: string) {
     const model = findGroupModel(config, value)?.model;
     return network?.kind === "browser" && (model?.scriptId === "usegoodai-video" || model?.scriptId === "openai-video")
         ? "reference" : config.videoMode || defaultConfig.videoMode;
+}
+
+export function validVideoReferenceModes(value: unknown): AiConfig["videoReferenceModes"] {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+    return Object.fromEntries(Object.entries(value).filter(([key, mode]) => {
+        const decoded = decodeGroupModel(key);
+        return decoded?.groupId && decoded.model && (mode === "frames" || mode === "reference");
+    })) as AiConfig["videoReferenceModes"];
+}
+
+export function saveVideoReferenceMode(model: string, mode?: "frames" | "reference") {
+    const decoded = decodeGroupModel(model);
+    if (!decoded?.groupId || !decoded.model) return;
+    try { useConfigStore.setState(({ config }) => {
+        const videoReferenceModes = { ...config.videoReferenceModes };
+        if (mode) videoReferenceModes[model] = mode;
+        else delete videoReferenceModes[model];
+        return { config: { ...config, videoReferenceModes } };
+    });
+        if (!configStorage) toast.error("浏览器设置不可用，本次选择仅在当前页面有效。", workbenchMessageOptions.error);
+    } catch { toast.error("浏览器设置保存失败，本次选择仅在当前页面有效。", workbenchMessageOptions.error); }
 }
 
 export function decodeGroupModel(value: string) {

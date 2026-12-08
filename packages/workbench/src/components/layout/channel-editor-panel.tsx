@@ -14,6 +14,7 @@ import { toast } from "sonner";
 import { ModelIcon } from "@workbench/components/model-icon";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { network } from "@workbench/services/network/runtime";
+import { beginUseGoodAIVideoSpecRead, cacheUseGoodAIVideoSpecs, copyUseGoodAIVideoSpecs } from "@workbench/services/api/usegoodai-video-references";
 import { defaultCallScriptId, detectChannelModel, detectUseGoodAIModel, normalizeUseGoodAIModel } from "@workbench/lib/model-utils";
 import { channels } from "@workbench/services/channels/runtime";
 import { channelWrites, createModelGroup, useConfigStore } from "@workbench/stores/use-config-store";
@@ -99,6 +100,10 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel }: {
         const next = [...refreshed, ...names.filter((name) => !active.models.some((model) => model.name === name))
             .map((name) => network.kind === "browser" ? detectUseGoodAIModel(name, videoModels) : detectChannelModel(name))];
         if (JSON.stringify(next) !== JSON.stringify(active.models)) onChange({ ...current, groups: current.groups.map((item) => item.id === groupId ? { ...item, models: next } : item) });
+        if (network.kind === "browser" && videoModels) {
+            const saved = useConfigStore.getState().config.channels.find((item) => item.id === channel.id)?.groups.find((item) => item.id === groupId);
+            if (saved) copyUseGoodAIVideoSpecs(active.models, saved.models);
+        }
         setSearch("");
     };
     const addManual = () => {
@@ -117,9 +122,12 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel }: {
         setLoading(true);
         try {
             await channelWrites.flush();
+            const version = beginUseGoodAIVideoSpecRead();
             let videoModels: ReadonlyMap<string, VideoRelaySpec> | undefined;
             const models = [...new Set(await channels.listModels(channel, group!, listFormat, controller.signal, (names) => { videoModels = names; }))];
             if (controller.signal.aborted) return;
+            const currentGroup = useConfigStore.getState().config.channels.find((item) => item.id === channel.id)?.groups.find((item) => item.id === groupId);
+            if (network.kind === "browser" && videoModels && currentGroup?.apiKey === group?.apiKey) cacheUseGoodAIVideoSpecs(currentGroup.models, videoModels, version);
             if (!models.length) {
                 toast.info("未获取到可用模型", workbenchMessageOptions.info);
             } else if (models.length > 5) {

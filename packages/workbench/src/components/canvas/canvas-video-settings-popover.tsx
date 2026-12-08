@@ -12,12 +12,13 @@ import type { AiConfig } from "@workbench/stores/use-config-store";
 type CanvasVideoSettingsPopoverProps = {
     config: AiConfig;
     references?: VideoReferenceCounts;
+    referenceImages?: { id: string; name: string }[];
     onConfigChange: (key: keyof AiConfig, value: string) => void;
     buttonClassName?: string;
     placement?: "topLeft" | "top" | "topRight" | "bottomLeft" | "bottom" | "bottomRight";
 };
 
-export function CanvasVideoSettingsPopover({ config, references, onConfigChange, buttonClassName, placement = "topLeft" }: CanvasVideoSettingsPopoverProps) {
+export function CanvasVideoSettingsPopover({ config, references, referenceImages, onConfigChange, buttonClassName, placement = "topLeft" }: CanvasVideoSettingsPopoverProps) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const buttonRef = useRef<HTMLSpanElement>(null);
     const panelRef = useRef<HTMLDivElement>(null);
@@ -46,7 +47,7 @@ export function CanvasVideoSettingsPopover({ config, references, onConfigChange,
         };
     }, [open]);
 
-    const panel = open && buttonRect ? <VideoSettingsPortal buttonRect={buttonRect} panelRef={panelRef} placement={placement} theme={theme} config={config} references={references} onConfigChange={onConfigChange} /> : null;
+    const panel = open && buttonRect ? <VideoSettingsPortal buttonRect={buttonRect} panelRef={panelRef} placement={placement} theme={theme} config={config} references={references} referenceImages={referenceImages} onConfigChange={onConfigChange} /> : null;
 
     return (
         <>
@@ -54,7 +55,7 @@ export function CanvasVideoSettingsPopover({ config, references, onConfigChange,
                 <Button type="button" size="sm" variant="ghost" aria-expanded={open} className={buttonClassName || "h-8 max-w-[220px] justify-start rounded-full px-2.5"} style={{ background: theme.node.fill, color: theme.node.text }} onClick={() => setOpen((current) => !current)}>
                     <Settings2 className="size-3.5" />
                     <span className="truncate">
-                        {videoResolutionLabel(config.vquality)} · {videoSizeLabel(config.videoSize)} · {videoSecondsLabel(config.videoSeconds)} · {videoModeLabel(config)}
+                        {[videoResolutionLabel(config.vquality), videoSizeLabel(config.videoSize), videoSecondsLabel(config.videoSeconds), videoModeLabel(config)].filter(Boolean).join(" · ")}
                     </span>
                 </Button>
             </span>
@@ -70,6 +71,7 @@ function VideoSettingsPortal({
     theme,
     config,
     references,
+    referenceImages,
     onConfigChange,
 }: {
     buttonRect: DOMRect;
@@ -78,6 +80,7 @@ function VideoSettingsPortal({
     theme: (typeof canvasThemes)[keyof typeof canvasThemes];
     config: AiConfig;
     references?: VideoReferenceCounts;
+    referenceImages?: { id: string; name: string }[];
     onConfigChange: (key: keyof AiConfig, value: string) => void;
 }) {
     const width = 356;
@@ -111,7 +114,7 @@ function VideoSettingsPortal({
             onMouseDown={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
         >
-            <VideoSettingsPanel config={config} references={references} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} className="space-y-4" />
+            <VideoSettingsPanel config={config} references={references} referenceImages={referenceImages} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} className="space-y-4" />
         </div>,
         document.body,
     );

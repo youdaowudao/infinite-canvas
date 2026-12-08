@@ -2,21 +2,23 @@ import { nanoid } from "nanoid";
 import { modelAssetUrl, type ModelAsset, ModelExecutionError, isTemporaryVideoQueryError } from "@infinite-canvas/shared/model-http";
 import { DEFAULT_VIDEO_POLL_MS, modelTimingMs } from "@infinite-canvas/shared/model-execution";
 import { modelConnectionFingerprint } from "@infinite-canvas/shared/channels";
+import type { VideoModelRequest } from "@infinite-canvas/shared/model-execution";
 
 import { normalizeVideoSeconds, computeVideoSize, inferVideoRatio, parsePixelSize, parseAspectRatio, parseVideoResolution, isVideoResolution } from "@workbench/lib/media-size";
 import { readMediaBlob, uploadMediaFile, type UploadedFile } from "@workbench/services/file-storage";
-import { boolConfig, channelWrites, encodeGroupModel, findGroupModel, resolveModelRequestConfig, type AiConfig } from "@workbench/stores/use-config-store";
+import { boolConfig, channelWrites, encodeGroupModel, findGroupModel, resolveModelRequestConfig, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
 import { callScriptsReady } from "@workbench/stores/use-call-script-store";
 import { models } from "./models/runtime";
 import { network } from "@workbench/services/network/runtime";
 import { defaultCallScriptId } from "@workbench/lib/model-utils";
-import { cachedUseGoodAIVideoSpec, readUseGoodAIVideoSpec } from "./usegoodai-video-references";
-import { normalizeUseGoodAIVideoMode, videoCatalogMismatch } from "@workbench/lib/video-relay";
+import { cachedUseGoodAIVideoSpec, getUseGoodAIVideoCatalog, readUseGoodAIVideoSpec } from "./usegoodai-video-references";
+import { normalizeUseGoodAIVideoMode, videoCatalogMismatch, videoScriptMismatch } from "@workbench/lib/video-relay";
+import { validateUseGoodAIReferences } from "./usegoodai-reference-validation";
 import type { ModelRequestOptions, VideoGenerationResult, VideoGenerationTask, VideoGenerationTaskState } from "./models/types";
 import type { ReferenceImage } from "@workbench/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@workbench/types/media";
 
-type VideoMediaOptions = ModelRequestOptions & { videos?: ReferenceVideo[]; audios?: ReferenceAudio[] };
+type VideoMediaOptions = ModelRequestOptions & { videos?: ReferenceVideo[]; audios?: ReferenceAudio[]; protectVideoMode?: boolean; strictVideoMode?: boolean };
 
 export async function requestVideoGeneration(config: AiConfig, prompt: string, references: ReferenceImage[] = [], options?: VideoMediaOptions): Promise<VideoGenerationResult> {
     return waitForVideoGenerationTask(config, await createVideoGenerationTask(config, prompt, references, options), options);
@@ -60,11 +62,42 @@ export function isLocalVideoPending(error: unknown) {
     return error instanceof ModelExecutionError && ["MODEL_UNAVAILABLE", "MODEL_TASK_PAUSED", "MODEL_VIDEO_CONNECTION_CHANGED", "MODEL_LOCAL_VIDEO_CONNECTION_UNVERIFIED"].includes(error.code);
 }
 
-export async function createVideoGenerationTask(config: AiConfig, prompt: string, references: ReferenceImage[] = [], options?: VideoMediaOptions): Promise<VideoGenerationTask> {
+export type PreparedVideoGeneration = Awaited<ReturnType<typeof prepareVideoGeneration>>;
+
+export async function prepareVideoGeneration(config: AiConfig, prompt: string, references: ReferenceImage[] = [], options?: VideoMediaOptions) {
     await Promise.all([callScriptsReady, channelWrites.flush()]);
     const model = config.model || config.videoModel;
     let requestConfig = resolveModelRequestConfig(config, model);
-    const item = findGroupModel(config, model)?.model;
+    const initial = requestConfig;
+    const assertCurrent = (): void => {
+        options?.signal?.throwIfAborted();
+        if (network.kind !== "browser") return;
+        try {
+            const current = resolveModelRequestConfig(useConfigStore.getState().config, model);
+            const final = resolveModelRequestConfig(useConfigStore.getState().config, model, requestConfig.scriptId);
+            if (current.groupId === initial.groupId && current.model === initial.model && current.apiKey === initial.apiKey &&
+                current.baseUrl === initial.baseUrl && current.scriptId === initial.scriptId && current.script === initial.script &&
+                final.script === requestConfig.script) {
+                const currentModel = findGroupModel(useConfigStore.getState().config, model)?.model;
+                const catalog = getUseGoodAIVideoCatalog(currentModel);
+                if (currentModel !== item && !catalog.resolved) throw new Error("VIDEO_CATALOG_CHANGED");
+                const latest = catalog.resolved ? catalog.spec : currentModel === item ? spec : undefined;
+                const effectiveScript = latest && (current.scriptId === "usegoodai-video" || current.scriptId === defaultCallScriptId(current.model, "video")) ? "usegoodai-video" : current.scriptId;
+                if (effectiveScript !== requestConfig.scriptId) throw new Error("VIDEO_ROUTE_CHANGED");
+                if (latest) {
+                    const mismatch = videoCatalogMismatch(latest, resolution, duration, { images: references.length, videos: options?.videos?.length ?? 0, audios: options?.audios?.length ?? 0 }, mode, true);
+                    if (mismatch) throw new ModelExecutionError("MODEL_PARAMETER_INVALID", mismatch);
+                    validateUseGoodAIReferences(latest, references.map((image) => image.storageKey ? "" : image.url || image.dataUrl || ""), options?.videos?.length ?? 0, options?.audios?.length ?? 0, request.options, true);
+                }
+                return;
+            }
+        } catch (error) {
+            if (error instanceof ModelExecutionError && ["MODEL_PARAMETER_INVALID", "SCRIPT_REFERENCE_IMAGE_LIMIT"].includes(error.code)) throw error;
+            // 缺少模型或调用脚本同样表示准备结果已失效。
+        }
+        throw new ModelExecutionError("SCRIPT_REFERENCE_UPLOAD_FAILED", "模型连接或调用方式已改变，本次未提交。请重新生成。");
+    };
+    const item = findGroupModel(options?.protectVideoMode ? useConfigStore.getState().config : config, model)?.model;
     let spec = cachedUseGoodAIVideoSpec(item);
     if (network.kind === "browser") {
         if (item && (requestConfig.scriptId === "usegoodai-video" || requestConfig.scriptId === defaultCallScriptId(item.name, "video"))) {
@@ -73,6 +106,12 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
                 catch (error) {
                     if (requestConfig.scriptId !== "usegoodai-video" || !(error instanceof ModelExecutionError) || error.code !== "SCRIPT_REFERENCE_IMAGE_LIMIT") throw error;
                 }
+            }
+            if (options?.protectVideoMode) {
+                const currentModel = findGroupModel(useConfigStore.getState().config, model)?.model;
+                const currentCatalog = getUseGoodAIVideoCatalog(currentModel);
+                if (currentModel !== item && !currentCatalog.resolved) throw new ModelExecutionError("SCRIPT_REFERENCE_UPLOAD_FAILED", "模型目录已更新，本次未提交。请重新生成以核实当前规格。");
+                if (currentCatalog.resolved || currentModel !== item) spec = currentCatalog.spec;
             }
             if (spec) requestConfig = resolveModelRequestConfig(config, model, "usegoodai-video");
         }
@@ -84,18 +123,39 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
     }
     const ratio = inferVideoRatio(config.size);
     const resolution = normalizeVideoResolution(config.vquality);
-    const mode = requestConfig.scriptId === "usegoodai-video" ? normalizeUseGoodAIVideoMode(config.videoMode) : resolveVideoMode(config.videoMode, references.length);
+    const requestedMode = normalizeUseGoodAIVideoMode(config.videoMode);
+    const mode = requestConfig.scriptId === "usegoodai-video" ? requestedMode : resolveVideoMode(config.videoMode, references.length);
+    if (options?.protectVideoMode || options?.strictVideoMode) {
+        const reason = videoScriptMismatch(requestConfig.scriptId, requestedMode, { images: references.length, videos: options?.videos?.length ?? 0, audios: options?.audios?.length ?? 0 }, options?.strictVideoMode);
+        if (reason) throw new ModelExecutionError("MODEL_PARAMETER_INVALID", `${reason}。本次未提交。`);
+    }
     if (requestConfig.scriptId === "usegoodai-video") {
-        const mismatch = videoCatalogMismatch(spec, resolution, duration, { images: references.length, videos: options?.videos?.length ?? 0, audios: options?.audios?.length ?? 0 }, mode);
+        const mismatch = videoCatalogMismatch(spec, resolution, duration, { images: references.length, videos: options?.videos?.length ?? 0, audios: options?.audios?.length ?? 0 }, mode, options?.protectVideoMode);
         if (mismatch) throw new ModelExecutionError("MODEL_PARAMETER_INVALID", mismatch);
     }
-    const result = await models.createVideoTask({
+    const request: VideoModelRequest = {
         call: requestConfig, prompt,
         images: references.map((image) => ({ url: image.url || image.dataUrl, storageKey: image.storageKey })),
         videos: options?.videos?.map((video) => ({ url: video.url, storageKey: video.storageKey })),
         audios: options?.audios?.map((audio) => ({ url: audio.url, storageKey: audio.storageKey })),
-        options: { pollIntervalMs: modelTimingMs(Number(config.videoPollSeconds) * 1000, DEFAULT_VIDEO_POLL_MS), seconds, size: normalizeVideoSize(config.size, config.vquality), resolution, ratio: ratio === "auto" && requestConfig.scriptId !== "usegoodai-video" ? "16:9" : ratio, generateAudio: boolConfig(config.videoGenerateAudio, true), watermark: boolConfig(config.videoWatermark, false), mode },
-    }, options);
+        options: { pollIntervalMs: modelTimingMs(Number(config.videoPollSeconds) * 1000, DEFAULT_VIDEO_POLL_MS), seconds, size: normalizeVideoSize(config.size, config.vquality), resolution, ratio: ratio === "auto" && requestConfig.scriptId !== "usegoodai-video" ? "16:9" : ratio, generateAudio: boolConfig(config.videoGenerateAudio, true), watermark: boolConfig(config.videoWatermark, false), mode: options?.protectVideoMode && requestConfig.scriptId === "openai-video" ? "reference" : mode },
+    };
+    const actualMode = requestConfig.scriptId === "openai-video" ? "reference" : mode;
+    if (options?.protectVideoMode && requestConfig.scriptId === "usegoodai-video") {
+        validateUseGoodAIReferences(spec, references.map((image) => image.storageKey ? "" : image.url || image.dataUrl || ""), options.videos?.length ?? 0, options.audios?.length ?? 0, request.options, true);
+    }
+    if (options?.protectVideoMode) assertCurrent();
+    return { request, actualMode, assertCurrent };
+}
+
+export async function createVideoGenerationTask(config: AiConfig, prompt: string, references: ReferenceImage[] = [], options?: VideoMediaOptions, prepared?: PreparedVideoGeneration): Promise<VideoGenerationTask> {
+    const ready = prepared ?? await prepareVideoGeneration(config, prompt, references, options);
+    if (options?.protectVideoMode) ready.assertCurrent();
+    const result = await models.createVideoTask(ready.request, {
+        ...options,
+        ...(options?.protectVideoMode ? { validateBeforeVideoSubmit: ready.assertCurrent } : {}),
+    });
+    const requestConfig = ready.request.call;
     const identity = { model: encodeGroupModel(requestConfig.groupId, requestConfig.model), scriptId: requestConfig.scriptId, script: requestConfig.script };
     return "id" in result ? { ...identity, id: result.id } : { ...identity, id: nanoid(), result: result.result };
 }

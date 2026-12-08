@@ -19,9 +19,10 @@ type ModelPickerProps = {
     fullWidth?: boolean;
     placeholder?: string;
     onMissingConfig?: () => void;
+    disabled?: boolean;
 };
 
-export function ModelPicker({ id, config, value, onChange, capability, className, fullWidth = false, placeholder, onMissingConfig }: ModelPickerProps) {
+export function ModelPicker({ id, config, value, onChange, capability, className, fullWidth = false, placeholder, onMissingConfig, disabled = false }: ModelPickerProps) {
     const pickerId = useId();
     const triggerRef = useRef<HTMLButtonElement>(null);
     const searchInput = useRef<HTMLInputElement>(null);
@@ -37,6 +38,7 @@ export function ModelPicker({ id, config, value, onChange, capability, className
     const current = value || "";
     const selected = current && options.includes(current) ? current : "";
     const pickerPlaceholder = placeholder || "选择模型";
+    useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
 
     useEffect(() => {
         const closeOtherPicker = (event: Event) => {
@@ -47,6 +49,7 @@ export function ModelPicker({ id, config, value, onChange, capability, className
     }, [pickerId]);
 
     const choose = (model: string) => {
+        if (disabled) return;
         onChange(model);
         setOpen(false);
     };
@@ -59,8 +62,9 @@ export function ModelPicker({ id, config, value, onChange, capability, className
 
     return (
         <Popover
-            open={open}
+            open={open && !disabled}
             onOpenChange={(nextOpen) => {
+                if (disabled && nextOpen) return;
                 if (nextOpen && !options.length && config.channelMode === "local") onMissingConfig?.();
                 if (nextOpen) {
                     window.dispatchEvent(new CustomEvent("model-picker-open", { detail: pickerId }));
@@ -83,6 +87,7 @@ export function ModelPicker({ id, config, value, onChange, capability, className
                     id={id}
                     ref={triggerRef}
                     type="button"
+                    disabled={disabled}
                     className={cn(
                         "flex h-8 max-w-full items-center justify-between gap-2 rounded-md border border-input bg-transparent px-2.5 text-sm font-normal transition-colors outline-none select-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 data-[state=open]:border-ring data-[state=open]:ring-2 data-[state=open]:ring-ring/20 dark:bg-input/30 dark:hover:bg-input/50 [&_svg]:shrink-0",
                         fullWidth ? "w-full min-w-0" : "w-fit min-w-[9rem]",

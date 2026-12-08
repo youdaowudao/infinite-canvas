@@ -7,9 +7,9 @@ import { normalizeGenerationOptions, visibleOptions } from "@workbench/lib/gener
 import { normalizeVideoSeconds, inferVideoRatio, parseAspectRatio, isVideoResolution, parseVideoResolution, readVideoDimensions, VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN, videoRatioOptions } from "@workbench/lib/media-size";
 import { getUseGoodAIVideoCatalog } from "@workbench/services/api/usegoodai-video-references";
 import { OptionValueInput } from "./option-value-input";
-import { normalizeVideoModeValue, videoCatalogMismatch, videoCatalogPrice, matchingVideoCombinations, videoCombinationsAtResolution, type VideoReferenceCounts } from "@workbench/lib/video-relay";
+import { normalizeVideoModeValue, videoCatalogMismatch, videoCatalogPrice, matchingVideoCombinations, videoCombinationsAtResolution, videoReferenceChoices, videoScriptMismatch, type VideoReferenceCounts } from "@workbench/lib/video-relay";
 import { ArrowLeftRight } from "lucide-react";
-import { findGroupModel, type AiConfig } from "@workbench/stores/use-config-store";
+import { encodeGroupModel, findGroupModel, saveVideoReferenceMode, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
 
 const videoModeOptions = [
     { value: "frames", label: "首尾帧模式" },
@@ -31,19 +31,30 @@ type VideoSettingsPanelProps = {
     theme: CanvasTheme;
     showTitle?: boolean;
     references?: VideoReferenceCounts;
+    referenceImages?: { id: string; name: string }[];
+    videoModeOverride?: string;
+    onVideoModeChange?: (value?: "reference" | "frames") => void;
     className?: string;
 };
 
 function videoSettingsRelay(config: AiConfig) {
-    const selectedModel = findGroupModel(config, config.model)?.model;
-    const model = selectedModel?.capability === "video" ? selectedModel : findGroupModel(config, config.videoModel)?.model;
-    return getUseGoodAIVideoCatalog(model);
+    const target = findGroupModel(config, config.model || config.videoModel);
+    const model = target?.model?.capability === "video" ? target.model : undefined;
+    return { ...getUseGoodAIVideoCatalog(model), scriptId: model?.scriptId, modelId: model ? encodeGroupModel(target!.group.id, model.name) : "" };
 }
 
-export function VideoSettingsPanel({ config, onConfigChange, theme, references, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: VideoSettingsPanelProps) {
+export function VideoSettingsPanel({ config, onConfigChange, theme, references, referenceImages, videoModeOverride, onVideoModeChange, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: VideoSettingsPanelProps) {
+    const advanced = useRef<HTMLDetailsElement>(null);
     const seconds = Number(normalizeVideoSeconds(config.videoSeconds || "6"));
-    const { spec, mainRelay } = videoSettingsRelay(config);
-    const videoMode = normalizeVideoModeValue(config.videoMode, mainRelay);
+    const { spec, mainRelay, candidate, modelId, resolved, scriptId } = videoSettingsRelay(config);
+    const savedMode = useConfigStore((state) => state.config.videoReferenceModes?.[modelId]);
+    const requestedMode = normalizeVideoModeValue(videoModeOverride ?? (candidate && savedMode ? references?.images === 0 ? "reference" : savedMode : config.videoMode), mainRelay || candidate);
+    const videoMode = candidate && !mainRelay && !videoModeOverride && !savedMode && (scriptId === "openai-video" && resolved || (references?.images ?? 0) > 2) ? "reference" : requestedMode;
+    const selectedMode = videoModeOverride ?? savedMode ?? videoMode;
+    const changeMode = (value?: "reference" | "frames") => {
+        saveVideoReferenceMode(modelId, value);
+        onVideoModeChange?.(value);
+    };
     const resolution = parseVideoResolution(config.vquality);
     const selectedRatio = inferVideoRatio(config.videoSize || "auto");
     const dimensions = readVideoDimensions(config.videoSize || "auto", resolution, selectedRatio);
@@ -60,9 +71,13 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, references, 
         ? [{ min: duration.min, max: duration.max }] : []);
     const suggestedRanges = hasCatalog ? ranges.filter((range, index) => ranges.findIndex((other) => other.min === range.min && other.max === range.max) === index) : [videoSecondsRange];
     const showSecondsInput = !hasCatalog || rows.some(({ seconds: duration }) => !duration.values?.length);
-    const combinations = spec ? matchingVideoCombinations(spec, `${resolution}p`, seconds, references, videoMode) : [];
+    const combinations = spec ? matchingVideoCombinations(spec, `${resolution}p`, seconds, references, videoMode, candidate) : [];
     const price = videoCatalogPrice(combinations, seconds, references, videoMode);
-    const mismatch = videoCatalogMismatch(spec, `${resolution}p`, seconds, references, videoMode);
+    const standardVideo = candidate && !mainRelay && resolved && scriptId === "openai-video";
+    const choices = standardVideo ? { reference: undefined, first: false, last: false } : videoReferenceChoices(spec, `${resolution}p`, seconds);
+    const mismatch = videoCatalogMismatch(spec, `${resolution}p`, seconds, references, videoMode, candidate)?.replace("本次未提交。", "")
+        ?? (candidate && references ? videoScriptMismatch(mainRelay ? "usegoodai-video" : resolved ? scriptId : undefined, requestedMode, references, Boolean(savedMode || videoModeOverride)) : undefined);
+    const frameLabel = choices.last === true ? "指定首帧 / 尾帧" : choices.first === true && choices.last === false ? "指定首帧" : "指定帧";
     const ratioEntries = options.videoRatio.map((option) => ({ ...option, ...(parseAspectRatio(option.value) ?? { width: 0, height: 0 }) }));
     const ratioList = visibleOptions(ratioEntries, selectedRatio)
         .map((option) => ({ ...option, ...(parseAspectRatio(option.value) ?? { width: 0, height: 0 }) }));
@@ -130,9 +145,9 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, references, 
                     <SecondsInput value={seconds} integer={mainRelay} theme={theme} onCommit={(value) => onConfigChange("videoSeconds", String(value))} />
                     <span className="text-sm" style={{ color: theme.node.muted }}>s</span>
                 </div> : <p className="text-xs" style={{ color: theme.node.muted }}>当前 {videoSecondsLabel(config.videoSeconds)}</p>}
-                {mismatch ? <p role="status" className="text-xs font-medium" style={{ color: theme.node.text }}>{mismatch}</p> : null}
+                {mismatch ? <div role="status" className="text-xs font-medium" style={{ color: theme.node.text }}>{mismatch}{candidate ? <button type="button" className="ml-1 underline underline-offset-2" onClick={() => { if (advanced.current) { advanced.current.open = true; advanced.current.querySelector<HTMLButtonElement>("button")?.focus(); } }}>查看图片用途</button> : null}</div> : null}
             </SettingGroup>
-            <SettingGroup title="模式" color={theme.node.muted}>
+            {candidate ? null : <SettingGroup title="模式" color={theme.node.muted}>
                 <div className="grid grid-cols-2 gap-2.5">
                     {videoModeOptions.map((item) => (
                         <OptionPill key={item.value} selected={videoMode === item.value} theme={theme} onClick={() => onConfigChange("videoMode", item.value)}>
@@ -140,7 +155,10 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, references, 
                         </OptionPill>
                     ))}
                 </div>
-            </SettingGroup>
+            </SettingGroup>}
+            {!mismatch && candidate && choices.first !== false && videoMode === "frames" && references?.images ? <p className="text-xs" style={{ color: theme.node.muted }}>
+                {mainRelay || resolved ? "首帧" : "拟用首帧"}：{referenceImages?.[0]?.name || "图片 1"}{references.images > 1 ? ` · ${mainRelay || resolved ? "尾帧" : "拟用尾帧"}：${referenceImages?.[1]?.name || "图片 2"}` : ""}（按引用顺序{!mainRelay && !resolved ? "，能力待核实" : ""}）
+            </p> : null}
             {!mismatch && mainRelay ? <div className="space-y-1 border-t pt-3 text-xs" style={{ borderColor: theme.node.stroke, color: theme.node.muted }}>
                 {price ? <>
                     <div className="flex items-center justify-between gap-2">
@@ -154,6 +172,20 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, references, 
                     </> : <div className="text-right">目录金额 {price.amount}/{price.unit === "per_output_second" ? "输出秒" : "条"} · 以主站实际计费为准</div>}
                 </> : <span>{hasCatalog ? "目录暂未提供可确定的当前费用，可刷新模型列表；费用以主站为准。" : "暂未取得规格目录，可自定义尝试；实际支持与费用以主站为准。"}</span>}
             </div> : null}
+            {candidate ? <details ref={advanced} className="text-xs" style={{ color: theme.node.muted }}>
+                <summary className="cursor-pointer py-2">高级设置</summary>
+                <div className="space-y-2 pt-2">
+                    <div>图片用途 · 记住当前分组、模型，仅保存在本浏览器</div>
+                    <div className="flex gap-2">
+                        {choices.reference !== false || selectedMode === "reference" ? <OptionPill selected={selectedMode === "reference"} disabled={choices.reference === false} theme={theme} onClick={() => changeMode("reference")}>普通参考</OptionPill> : null}
+                        {choices.first !== false || selectedMode === "frames" ? <OptionPill selected={selectedMode === "frames"} disabled={choices.first === false} theme={theme} onClick={() => changeMode("frames")}>{frameLabel}</OptionPill> : null}
+                    </div>
+                    {(selectedMode === "frames" && choices.first === false) || (selectedMode === "reference" && choices.reference === false) ? <p>保存的图片用途在当前规格不可用，请调整用途或模型。</p> : null}
+                    {choices.reference === undefined || choices.first === undefined || choices.last === undefined ? <p>部分能力尚未核实，请按服务实际支持情况选择。</p> : null}
+                    <p>这里只修改以后生成的默认用途；画布“重试”沿用原记录，使用新设置请点“生成”。</p>
+                    <button type="button" className="rounded px-1 py-1 hover:bg-black/5 dark:hover:bg-white/10" onClick={() => changeMode()}>恢复默认</button>
+                </div>
+            </details> : null}
         </div>
     );
 }
@@ -178,6 +210,7 @@ export function videoSecondsLabel(value: string) {
 }
 
 export function videoModeLabel(config: AiConfig) {
+    if (videoSettingsRelay(config).candidate) return "";
     return ({ "frames": "首尾帧模式", "reference": "全能参考模式" } as Record<string, string>)[normalizeVideoModeValue(config.videoMode, videoSettingsRelay(config).mainRelay)];
 }
 

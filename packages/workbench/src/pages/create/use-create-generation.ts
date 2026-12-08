@@ -1,21 +1,21 @@
 import { ModelExecutionError, modelAssetUrl, type ModelAsset } from "@infinite-canvas/shared/model-http";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { notifyCreateSessionsChanged } from "@workbench/lib/create-sessions-events";
 import { models } from "@workbench/services/api/models/runtime";
 import { requestAudioGeneration } from "@workbench/services/api/audio";
 import { requestEdit, requestGeneration } from "@workbench/services/api/image";
-import { createVideoGenerationTask, isLocalVideoPending, isVideoTaskFailed, videoChannelFingerprint, waitForLocalVideo, waitForVideoGenerationTask } from "@workbench/services/api/video";
+import { prepareVideoGeneration, type PreparedVideoGeneration, createVideoGenerationTask, isLocalVideoPending, isVideoTaskFailed, videoChannelFingerprint, waitForLocalVideo, waitForVideoGenerationTask } from "@workbench/services/api/video";
 import type { VideoGenerationResult, VideoGenerationTask } from "@workbench/services/api/models/types";
 import { storage } from "@workbench/services/storage/runtime";
 import { hasUnverifiedVideoTask, submittingRecords, updateGenerationRecord } from "@workbench/services/generation-records";
 import { registerMediaAsset } from "@workbench/stores/use-asset-store";
-import { boolConfig, channelWrites, findGroupModel, getModelConfigIssue, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
+import { boolConfig, channelWrites, defaultVideoReferenceMode, findGroupModel, getModelConfigIssue, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
 import { readGenerationCount } from "@workbench/lib/generation-options";
 import { normalizeVideoSeconds } from "@workbench/lib/media-size";
 import { normalizeVideoModeValue } from "@workbench/lib/video-relay";
-import { getUseGoodAIVideoCatalog } from "@workbench/services/api/usegoodai-video-references";
+import { videoReferencePreference, getUseGoodAIVideoCatalog } from "@workbench/services/api/usegoodai-video-references";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import type { ReferenceImage } from "@workbench/types/image";
 import { buildAudioLog, buildImageLog, buildVideoLog, serializeLog, type AudioLog, type CreateLog, type ImageLog, type VideoLog } from "@workbench/services/create/logs";
@@ -57,6 +57,8 @@ function buildVideoConfig(config: AiConfig, model: string): AiConfig {
 }
 
 export function useCreateGeneration(records: RecordsApi, pageSignal: { current: AbortController }, config: AiConfig) {
+    const latestConfig = useRef(config);
+    useLayoutEffect(() => { latestConfig.current = config; }, [config]);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const [runningSessions, setRunningSessions] = useState<Record<string, number>>({});
     const unconfirmed = useRef(new Map<string, VideoDelivery>());
@@ -254,10 +256,34 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
         }
         if (generating.current) return;
         const requestConfig = buildVideoConfig({ ...activeConfig, size: activeConfig.videoSize }, model);
+        if (getUseGoodAIVideoCatalog(findGroupModel(requestConfig, model)?.model).candidate) {
+            requestConfig.videoMode = defaultVideoReferenceMode(useConfigStore.getState().config, config.videoModel || config.model);
+        }
+        const preference = videoReferencePreference(requestConfig, model, options.references.length, options.overrides?.videoMode);
+        requestConfig.videoMode = preference.mode;
+        generating.current = true;
+        startSession(options.sessionId || "");
+        let prepared: PreparedVideoGeneration | undefined;
+        try {
+            if (preference.candidate) {
+                prepared = await prepareVideoGeneration(requestConfig, options.prompt, options.references, { signal: pageSignal.current.signal, protectVideoMode: true, strictVideoMode: preference.protect });
+                const assertCurrent = prepared.assertCurrent;
+                prepared.assertCurrent = () => {
+                    assertCurrent();
+                    const latest = { ...latestConfig.current, ...options.overrides };
+                    if ((latest.videoModel || latest.model) !== model) throw new ModelExecutionError("SCRIPT_REFERENCE_UPLOAD_FAILED", "当前模型已改变，本次未提交。请按当前设置重新生成。");
+                };
+                prepared.assertCurrent();
+            }
+        } catch (error) {
+            generating.current = false;
+            finishSession(options.sessionId || "");
+            if (!pageSignal.current.signal.aborted) toast.error(error instanceof Error ? error.message : "视频参数准备失败", workbenchMessageOptions.error);
+            return;
+        }
+        if (prepared) requestConfig.videoMode = prepared.actualMode;
         const log = buildVideoLog(options.prompt, model, requestConfig, options.references, options.sessionId);
         options.onLog?.(log);
-        generating.current = true;
-        startSession(log.sessionId || "");
         const signal = models.tasks ? pageSignal.current.signal : undefined;
         const taskId = models.tasks ? log.id : undefined;
         log.taskId = taskId;
@@ -273,9 +299,9 @@ export function useCreateGeneration(records: RecordsApi, pageSignal: { current: 
             let submittingMainRelay = false;
             try {
                 task = await createVideoGenerationTask(requestConfig, options.prompt, options.references, {
-                    signal, taskId, target: { page: "video", recordId: log.id },
+                    signal, taskId, protectVideoMode: preference.candidate, target: { page: "video", recordId: log.id },
                     ...(!taskId ? { beforeSubmit: async () => { submittingMainRelay = true; } } : {}),
-                });
+                }, prepared);
             } catch (error) {
                 if (signal?.aborted) return;
                 const pending = models.tasks && isLocalVideoPending(error);

@@ -101,11 +101,14 @@ export function createBrowserModels(): ModelAdapter {
         },
         async createVideoTask({ call, images, videos, audios, ...request }, options) {
             const temporaryUrls = new Map<string, Blob>();
+            let validateReferences: (() => void) | undefined;
             let requestStarted = false;
+            let connectionReady = false;
             let runSignal: AbortSignal | undefined;
             const mainRelay = call.scriptId === "usegoodai-video";
             try {
                 const run = await browserRun(call, options);
+                connectionReady = true;
                 runSignal = run.signal;
                 const host = createBrowserScriptHost(run.signal, run.config);
                 const checkCurrent = () => {
@@ -115,10 +118,17 @@ export function createBrowserModels(): ModelAdapter {
                         throw new ModelExecutionError("SCRIPT_REFERENCE_UPLOAD_FAILED", "主站模型连接已改变，视频尚未提交。");
                     }
                 };
-                if (mainRelay) {
+                if (mainRelay || options?.validateBeforeVideoSubmit) {
                     const mapUrl = host.mapUrl;
                     host.mapUrl = (url) => {
-                        checkCurrent();
+                        try {
+                            options?.validateBeforeVideoSubmit?.();
+                            if (mainRelay) checkCurrent();
+                            validateReferences?.();
+                        } catch (error) {
+                            if (error instanceof ModelExecutionError) throw new ModelExecutionError("SCRIPT_REFERENCE_UPLOAD_FAILED", error.message);
+                            throw error;
+                        }
                         const target = mapUrl(url);
                         // 通用主站脚本在此映射实际提交请求，之前的取消仍是明确未发单。
                         requestStarted = true;
@@ -134,7 +144,7 @@ export function createBrowserModels(): ModelAdapter {
                     const audioIndex = images.length + (videos?.length ?? 0);
                     if (mainRelay) {
                         if (request.options.mode === "frames" && (images.length > 2 || videos?.length || audios?.length)) {
-                            throw new ModelExecutionError("SCRIPT_REFERENCE_IMAGE_LIMIT", "主站首尾帧模式不能与普通参考音视频混用，请切换全能参考模式。");
+                            throw new ModelExecutionError("SCRIPT_REFERENCE_IMAGE_LIMIT", "指定帧不能与参考视频、音频混用，请在高级设置调整图片用途或移除冲突素材。");
                         }
                         try {
                             for (let index = 0; index < images.length; index++) {
@@ -143,8 +153,12 @@ export function createBrowserModels(): ModelAdapter {
                         } catch (error) { signal?.throwIfAborted(); throw toModelError(error); }
                         const referenceImages = sources.slice(0, images.length);
                         // 复核当前目录已知的组合与传输上限，不因缺少目录拒绝请求。
-                        const spec = cachedUseGoodAIVideoSpec(findModelGroup(useConfigStore.getState().config.channels, run.call.groupId)?.group.models.find((item) => item.name === run.call.model));
-                        validateUseGoodAIReferences(spec, referenceImages, videos?.length ?? 0, audios?.length ?? 0, request.options);
+                        const checkReferences = () => {
+                            const spec = cachedUseGoodAIVideoSpec(findModelGroup(useConfigStore.getState().config.channels, run.call.groupId)?.group.models.find((item) => item.name === run.call.model));
+                            validateUseGoodAIReferences(spec, referenceImages, videos?.length ?? 0, audios?.length ?? 0, request.options, Boolean(options?.validateBeforeVideoSubmit));
+                        };
+                        checkReferences();
+                        if (options?.validateBeforeVideoSubmit) validateReferences = checkReferences;
                         const local = sources.flatMap((source, index) => index >= images.length && !isPublicMediaUrl(source) ? [{ source, index }] : []);
                         if (local.length) {
                             await workspaceConfigWrites.flush();
@@ -187,7 +201,10 @@ export function createBrowserModels(): ModelAdapter {
                 const inputBlob = submission.result.url && temporaryUrls.get(submission.result.url);
                 return inputBlob ? { result: { blob: inputBlob } } : submission;
             } catch (error) {
-                if (mainRelay && !requestStarted && runSignal?.aborted && !options?.signal?.aborted) {
+                if (options?.validateBeforeVideoSubmit && !connectionReady && !options.signal?.aborted) {
+                    throw new ModelExecutionError("SCRIPT_REFERENCE_UPLOAD_FAILED", "模型连接检查未完成，视频尚未提交。请检查连接后重新生成。");
+                }
+                if ((mainRelay || options?.validateBeforeVideoSubmit) && !requestStarted && runSignal?.aborted && !options?.signal?.aborted) {
                     throw new ModelExecutionError("SCRIPT_REFERENCE_UPLOAD_FAILED", "主站账号连接已改变，视频尚未提交，可恢复原连接后继续上传。");
                 }
                 throw error;

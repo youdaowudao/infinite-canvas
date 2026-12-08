@@ -30,7 +30,7 @@ const videoParams = {
     seconds: z.number().optional().describe("视频时长（秒）"),
     generateAudio: z.boolean().optional().describe("是否生成声音"),
     watermark: z.boolean().optional().describe("是否加水印"),
-    mode: z.enum(["frames", "reference"]).optional().describe("首尾帧或全能参考模式"),
+    mode: z.enum(["frames", "reference"]).optional().describe("仅当用户本次明确要求图片用途时传入：frames 指定首尾帧，reference 普通参考；否则省略以沿用模型偏好"),
 };
 
 const audioParams = {

@@ -1,3 +1,4 @@
+import { videoReferencePreference } from "@workbench/services/api/usegoodai-video-references";
 import { fixedImageSize } from "@workbench/lib/media-size";
 import { commitHostTransaction } from "@workbench/lib/canvas/host-transaction";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
@@ -23,7 +24,7 @@ import { useCanvasTasks } from "../use-canvas-tasks";
 import { models } from "@workbench/services/api/models/runtime";
 import { requestEdit, requestGeneration, requestImageQuestion } from "@workbench/services/api/image";
 import { requestAudioGeneration } from "@workbench/services/api/audio";
-import { createVideoGenerationTask, isVideoTaskFailed, resolveGeneratedVideo, videoChannelFingerprint, waitForVideoGenerationTask } from "@workbench/services/api/video";
+import { prepareVideoGeneration, type PreparedVideoGeneration, createVideoGenerationTask, isVideoTaskFailed, resolveGeneratedVideo, videoChannelFingerprint, waitForVideoGenerationTask } from "@workbench/services/api/video";
 import type { UploadedFile } from "@workbench/services/file-storage";
 import { useConfigStore, useEffectiveConfig, type AiConfig } from "@workbench/stores/use-config-store";
 import { useAssetStore } from "@workbench/stores/use-asset-store";
@@ -233,7 +234,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
     }, [session, task.options, applyResult, mediaReceipt]);
 
     const completeVideoNodeTask = useCallback(
-        async (nodeId: string, submissionId: string | undefined, config: AiConfig, prompt: string, images: Parameters<typeof createVideoGenerationTask>[2], signal: AbortSignal, onAccepted: () => void, extra: CanvasNodeData["metadata"] = {}, videos: ReferenceVideo[] = [], audios: ReferenceAudio[] = []) => {
+        async (nodeId: string, submissionId: string | undefined, config: AiConfig, prompt: string, images: Parameters<typeof createVideoGenerationTask>[2], signal: AbortSignal, onAccepted: () => void, extra: CanvasNodeData["metadata"] = {}, videos: ReferenceVideo[] = [], audios: ReferenceAudio[] = [], prepared?: PreparedVideoGeneration, protectVideoMode = false) => {
             const request = generationRequestsRef.current.get(nodeId);
             if (!request || request.controller.signal !== signal) throw new PluginError("PLUGIN_INACTIVE");
             signal.throwIfAborted();
@@ -255,7 +256,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                 return node;
             };
             const videoTask = await createVideoGenerationTask(config, prompt, images, {
-                ...options, videos, audios,
+                ...options, videos, audios, protectVideoMode,
                 ...(submissionId ? {
                     onReferenceUpload: async (fileDigests) => {
                         const previous = guard().metadata?.webVideoUpload;
@@ -283,7 +284,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                         guard();
                     },
                 } : {}),
-            });
+            }, prepared);
             signal.throwIfAborted();
             if (generationRequestsRef.current.get(nodeId) !== request) throw new PluginError("PLUGIN_INACTIVE");
             if (videoTask.result) {
@@ -470,7 +471,9 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             const effectivePrompt = generationContext.prompt;
             setRunningNodeId(nodeId);
             const controller = startGenerationRequest(nodeId, nodeId, nodeId, new AbortController(), AbortSignal.any([commandContext.signal, generationContext.signal, ...(sourceResource ? [sourceResource.signal] : [])]));
+            let began = false;
             const begin = (metadata: CanvasNodeMetadata) => {
+                began = true;
                 const changes = { status: NODE_STATUS_LOADING, errorDetails: undefined, tasks: undefined, prompt: effectivePrompt, composerContent: prompt, ...metadata };
                 if (rootId === nodeId) {
                     commitCanvas([{ type: "update_node", id: nodeId, metadata: changes }]);
@@ -578,6 +581,26 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                 }
 
                 if (mode === "video") {
+                    const preference = videoReferencePreference(generationConfig, generationConfig.model, generationContext.imageCount);
+                    let prepared: PreparedVideoGeneration | undefined;
+                    if (preference.candidate) {
+                        generationConfig.videoMode = preference.mode;
+                        prepared = await prepareVideoGeneration(generationConfig, effectivePrompt, generationContext.referenceImages, {
+                            videos: generationContext.referenceVideos, audios: generationContext.referenceAudios,
+                            signal: controller.signal, protectVideoMode: true, strictVideoMode: preference.protect,
+                        });
+                        prepared.assertCurrent();
+                        const currentNode = nodesRef.current.find((node) => node.id === nodeId);
+                        const currentConfig = buildGenerationConfig({ ...useConfigStore.getState().config, channelMode: "local" }, currentNode, "video");
+                        const currentPreference = videoReferencePreference(currentConfig, currentConfig.model, generationContext.imageCount);
+                        const currentContext = buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, prompt, commandContext.scope);
+                        if (currentNode?.type !== sourceNode.type || currentNode.metadata !== sourceNode.metadata || currentConfig.model !== generationConfig.model ||
+                            currentPreference.mode !== preference.mode || currentPreference.protect !== preference.protect ||
+                            currentContext.prompt !== generationContext.prompt || JSON.stringify(generationReferences(currentContext)) !== JSON.stringify(generationReferences(generationContext))) {
+                            throw new ModelExecutionError("SCRIPT_REFERENCE_UPLOAD_FAILED", "节点设置已改变，本次未提交。请按当前设置重新生成。");
+                        }
+                        generationConfig.videoMode = prepared.actualMode;
+                    }
                     const metadata = {
                         webVideoSubmissionId, webVideoSubmissionUncertain: undefined,
                         webVideoUpload: rootId === sourceNode.id && !sourceNode.metadata?.webVideoUpload?.submitting ? sourceNode.metadata?.webVideoUpload : undefined,
@@ -586,7 +609,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                         watermark: generationConfig.videoWatermark, videoMode: generationConfig.videoMode, references: generationReferences(generationContext),
                     };
                     begin(metadata);
-                    await completeVideoNodeTask(rootId, webVideoSubmissionId, generationConfig, effectivePrompt, generationContext.referenceImages, controller.signal, () => { resultAccepted = true; }, metadata, generationContext.referenceVideos, generationContext.referenceAudios);
+                    await completeVideoNodeTask(rootId, webVideoSubmissionId, generationConfig, effectivePrompt, generationContext.referenceImages, controller.signal, () => { resultAccepted = true; }, metadata, generationContext.referenceVideos, generationContext.referenceAudios, prepared, preference.candidate);
                     return;
                 }
                 if (mode === "audio") {
@@ -682,6 +705,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                 );
                 if (!firstText) throw new PluginError("PLUGIN_OPERATION_FAILED");
             } catch (error) {
+                if (mode === "video" && !began) throw error;
                 if (webVideoSubmissionId) {
                     releaseWebSubmission(rootId, webVideoSubmissionId, error);
                     throw error;

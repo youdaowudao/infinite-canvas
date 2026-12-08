@@ -7,7 +7,7 @@ import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { CanvasDialog } from "./canvas-dialog";
 
 import { ModelPicker } from "@workbench/components/model-picker";
-import { defaultConfig, defaultVideoReferenceMode, findGroupModel, resolveModelForCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@workbench/stores/use-config-store";
+import { defaultConfig, defaultVideoReferenceMode, resolveModelForCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@workbench/stores/use-config-store";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { fixedImageSize } from "@workbench/lib/media-size";
 import { getNodeDefinition } from "@workbench/lib/canvas/node-registry";
@@ -16,7 +16,6 @@ import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
 import { CanvasPromptLibrary } from "./canvas-prompt-library";
 import { CanvasAudioSettingsPopover, type CanvasAudioSettingKey } from "./canvas-audio-settings-popover";
 import { CanvasPromptChipInput } from "./canvas-prompt-chip-input";
-import { cachedUseGoodAIVideoSpec } from "@workbench/services/api/usegoodai-video-references";
 import { buildNodeGenerationContext } from "./canvas-node-generation";
 import { CanvasVideoSettingsPopover } from "./canvas-video-settings-popover";
 import { CanvasTextSettingsPopover } from "./canvas-text-settings-popover";
@@ -59,7 +58,7 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
     const [prompt, setPrompt] = useState(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
     const [expanded, setExpanded] = useState(false);
     const pendingConfig = useRef<Promise<unknown> | undefined>(undefined);
-    const videoContext = mode === "video" && cachedUseGoodAIVideoSpec(findGroupModel(config, config.model)?.model) ? buildNodeGenerationContext(node.id, nodes, ctx.getConnections(), prompt, ctx.scope, "render") : undefined;
+    const videoContext = mode === "video" ? buildNodeGenerationContext(node.id, nodes, ctx.getConnections(), prompt, ctx.scope, "render") : undefined;
     const videoReferences = videoContext && { images: videoContext.imageCount, videos: videoContext.videoCount, audios: videoContext.audioCount };
     const report = (error: unknown) => {
         const detail = error instanceof ModelExecutionError ? error : error instanceof Error && error.cause instanceof ModelExecutionError ? error.cause : undefined;
@@ -150,7 +149,7 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
                     ) : mode === "video" ? (
                         <>
                             <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="video" onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
-                            <CanvasVideoSettingsPopover config={config} references={videoReferences} buttonClassName="!h-10 !max-w-[220px] !justify-start !rounded-full !px-3" onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
+                            <CanvasVideoSettingsPopover config={config} references={videoReferences} referenceImages={videoContext?.referenceImages} buttonClassName="!h-10 !max-w-[220px] !justify-start !rounded-full !px-3" onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
                         </>
                     ) : mode === "audio" ? (
                         <>

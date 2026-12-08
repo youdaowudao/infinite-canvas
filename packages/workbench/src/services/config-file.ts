@@ -28,7 +28,7 @@ type AppConfigFile = {
 
 export async function exportAppConfig() {
     await Promise.all([callScriptsSaved, channelWrites.flush(), workspaceConfigWrites.flush()]);
-    const { config } = useConfigStore.getState();
+    const { videoReferenceModes: _videoReferenceModes, ...config } = useConfigStore.getState().config;
     const { syncConnections, objectStorage } = await workspaceConfig.load() ?? defaultWorkspaceConfig;
     const { sources, schedule } = usePromptSourceStore.getState();
     const { scripts, removedBuiltinIds } = useCallScriptStore.getState();
@@ -68,7 +68,7 @@ export async function importAppConfig(file: File) {
     }
     await saveWorkspaceConfig(workspace.data);
     useConfigStore.setState(({ config: current, activeTextPreferenceRevision }) => {
-        const next = { ...config, channels: current.channels };
+        const next = { ...config, channels: current.channels, videoReferenceModes: current.videoReferenceModes };
         if (isWeb) {
             next.baseUrl = current.baseUrl;
             next.apiKey = "";

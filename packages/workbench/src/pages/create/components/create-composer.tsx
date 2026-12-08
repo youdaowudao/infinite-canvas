@@ -15,7 +15,8 @@ import { VideoSettingsPanel, videoResolutionLabel, videoSecondsLabel, videoSizeL
 import { audioFormatLabel, audioSpeedLabel, audioVoiceLabel } from "@workbench/lib/audio-generation";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
-import type { AiConfig } from "@workbench/stores/use-config-store";
+import { defaultVideoReferenceMode, findGroupModel, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
+import { getUseGoodAIVideoCatalog } from "@workbench/services/api/usegoodai-video-references";
 import type { ReferenceImage } from "@workbench/types/image";
 import type { CreateMode } from "@workbench/services/create/logs";
 import { CreationPromptEditor } from "./create-prompt-editor";
@@ -56,6 +57,10 @@ export function CreateComposer({ type, onTypeChange, prompt, onPromptChange, ref
             ? `${videoResolutionLabel(config.vquality)} · ${videoSizeLabel(config.videoSize)} · ${videoSecondsLabel(config.videoSeconds)}`
             : `${audioVoiceLabel(config.audioVoice)} · ${audioFormatLabel(config.audioFormat)} · ${audioSpeedLabel(config.audioSpeed)}`;
     const modelKey = type === "agent" ? "textModel" : type === "image" ? "imageModel" : type === "video" ? "videoModel" : "audioModel";
+    const videoConfig = { ...config, model: config.videoModel || config.model };
+    if (getUseGoodAIVideoCatalog(findGroupModel(config, videoConfig.model)?.model).candidate) {
+        videoConfig.videoMode = defaultVideoReferenceMode(useConfigStore.getState().config, videoConfig.model);
+    }
     return (
         <div className={inline ? "relative w-full" : "pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-background via-background to-transparent px-3 pb-3 pt-12 sm:px-6 sm:pb-5"}>
             <div className="pointer-events-auto mx-auto max-w-[1000px] rounded-[24px] border bg-card px-3 pb-3 pt-3 sm:px-4 shadow-[0_16px_50px_rgba(0,0,0,0.09)]">
@@ -153,7 +158,7 @@ export function CreateComposer({ type, onTypeChange, prompt, onPromptChange, ref
                             {type === "image"
                                 ? <ImageSettingsPanel maxCount={10} config={{ ...config, model: config.imageModel || config.model }} onConfigChange={(patch) => { for (const [key, value] of Object.entries(patch)) updateConfig(key as keyof ImageSettingsPatch, value); }} theme={theme} showTitle={false} className="w-full space-y-4" />
                                 : type === "video"
-                                    ? <VideoSettingsPanel config={{ ...config, model: config.videoModel || config.model }} references={{ images: references.length, videos: 0, audios: 0 }} onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} className="w-full space-y-4" />
+                                    ? <VideoSettingsPanel config={videoConfig} references={{ images: references.length, videos: 0, audios: 0 }} referenceImages={references} onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} className="w-full space-y-4" />
                                     : <AudioSettingsPanel config={config} onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} className="w-full space-y-4" />}
                         </PopoverContent>
                     </Popover>}

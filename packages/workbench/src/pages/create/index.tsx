@@ -69,6 +69,8 @@ export default function CreatePage() {
     const pageSignal = useRef(new AbortController());
     const pageAbort = () => pageSignal.current.signal;
     const { references, setReferences, acceptReferences, addReferenceFiles, pasteReferenceImages, readReference } = useReferenceImages(undefined, { registerAssets: true });
+    const composerDraft = useRef({ prompt, references });
+    useLayoutEffect(() => { composerDraft.current = { prompt, references }; }, [prompt, references]);
     const { preview, open: openPreview } = useGroupedImagePreview();
     useReferencePaste((files) => void addReferenceFiles(files, pageAbort()), () => void pasteReferenceImages(pageAbort()));
 
@@ -76,7 +78,10 @@ export default function CreatePage() {
     const update = useCallback((id: string, updater: (log: CreateLog) => CreateLog) => setLogs((items) => items.map((item) => item.id === id ? updater(item) : item)), []);
     const remove = useCallback((ids: string[]) => setLogs((items) => items.filter((item) => !ids.includes(item.id))), []);
     const [runtimeOptions, setRuntimeOptions] = useState<RuntimeOptions>({});
-    const generationConfig = useMemo(() => ({ ...effectiveConfig, videoMode: defaultVideoReferenceMode(effectiveConfig, effectiveConfig.videoModel), ...runtimeOptions }), [effectiveConfig, runtimeOptions]);
+    const generationConfig = useMemo(() => ({
+        ...effectiveConfig, ...runtimeOptions,
+        videoMode: runtimeOptions.videoMode || defaultVideoReferenceMode(effectiveConfig, effectiveConfig.videoModel),
+    }), [effectiveConfig, runtimeOptions]);
     const updateCreateConfig = useCallback(<K extends Exclude<keyof AiConfig, "channels">>(key: K, value: AiConfig[K]) => {
         if (isRuntimeOptionKey(key)) setRuntimeOptions((current) => ({ ...current, [key]: value }));
         else updateConfig(key, value);
@@ -276,7 +281,11 @@ export default function CreatePage() {
             void agent.send(activeSessionId, text, { references: sent });
             return;
         }
-        void runGeneration(type, prompt, clearComposer);
+        const submittedPrompt = prompt;
+        const submittedReferences = references;
+        void runGeneration(type, prompt, () => {
+            if (composerDraft.current.prompt === submittedPrompt && composerDraft.current.references === submittedReferences) clearComposer();
+        });
     };
 
     const autoRun = useRef(false);

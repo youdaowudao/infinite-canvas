@@ -10,6 +10,7 @@ import { detectUseGoodAIModel, normalizeUseGoodAIModel } from "@workbench/lib/mo
 import { callScriptsReady } from "@workbench/stores/use-call-script-store";
 import { createModelChannel, decodeGroupModel, encodeGroupModel, getModelConfigIssue, showUseGoodAIChannels, useConfigStore } from "@workbench/stores/use-config-store";
 import { channels } from "./runtime";
+import { beginUseGoodAIVideoSpecRead, cacheUseGoodAIVideoSpecs, copyUseGoodAIVideoSpecs } from "../api/usegoodai-video-references";
 import { openUseGoodAIAccount, readUseGoodAIAccount, readUseGoodAILegacyTarget, updateLegacyUseGoodAIAccount, updateUseGoodAIAccount, type AccountGuard, type LegacyImportSnapshot, type UseGoodAIAccount } from "./usegoodai-storage";
 
 const connectionLock = "infinite-canvas:usegoodai-connection";
@@ -123,8 +124,11 @@ export async function refreshUseGoodAIModels() {
             if (!group.apiKey || !isCurrent()) continue;
             try {
                 let videoModels: ReadonlyMap<string, VideoRelaySpec> | undefined;
+                const version = beginUseGoodAIVideoSpecRead();
                 const names = new Set(await channels.listModels(channel, group, "openai", signal, (value) => { videoModels = value; }, true));
                 if (!isCurrent()) continue;
+                const liveGroup = useConfigStore.getState().config.channels.find((item) => item.id === channel.id)?.groups[0];
+                if (liveGroup && videoModels) cacheUseGoodAIVideoSpecs(liveGroup.models, videoModels, version);
                 await catalogIdle();
                 if (!isCurrent()) continue;
                 const models = group.models.filter((model) => names.delete(model.name)).map((model) => {
@@ -148,8 +152,14 @@ export async function refreshUseGoodAIModels() {
                     changes?.postMessage(null);
                     // 已提交的事务即使遇到用户开始连接，也要发布当前账号的最新状态。
                     if (accountCurrent()) {
+                        const previousChannels = useConfigStore.getState().config.channels;
                         if (revision === visibilityRevision) setVisible(saved);
                         else await reloadManagedChannels(accountCurrent);
+                        for (const previousChannel of previousChannels) {
+                            const previousGroup = previousChannel.groups[0];
+                            const currentGroup = useConfigStore.getState().config.channels.find((item) => item.id === previousChannel.id)?.groups[0];
+                            if (previousGroup && currentGroup?.apiKey === previousGroup.apiKey) copyUseGoodAIVideoSpecs(previousGroup.models, currentGroup.models);
+                        }
                     }
                 }
             } catch {

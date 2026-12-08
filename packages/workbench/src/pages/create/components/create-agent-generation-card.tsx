@@ -1,5 +1,6 @@
+import { getUseGoodAIVideoCatalog, videoReferencePreference } from "@workbench/services/api/usegoodai-video-references";
 import { CheckCircle2, Clock3, Image as ImageIcon, LoaderCircle, Music, SlidersHorizontal, Video, XCircle } from "lucide-react";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@infinite-canvas/plugin-sdk/ui/popover";
 import type { ModelCapability } from "@infinite-canvas/shared/models";
@@ -10,7 +11,7 @@ import { ModelPicker } from "@workbench/components/model-picker";
 import { VideoSettingsPanel, videoResolutionLabel, videoSecondsLabel, videoSizeLabel } from "@workbench/components/video-settings-panel";
 import { audioFormatLabel, audioSpeedLabel, audioVoiceLabel } from "@workbench/lib/audio-generation";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
-import { selectableModelsByCapability, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
+import { defaultVideoReferenceMode, findGroupModel, selectableModelsByCapability, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
 import { normalizeVideoSeconds, computeMediaSize } from "@workbench/lib/media-size";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
 import type { CreateAgentItem } from "@workbench/services/create/agent-logs";
@@ -63,7 +64,7 @@ function draftValues(kind: GenerationKind | null, input: unknown, config: AiConf
         if (typeof raw.seconds === "number" && Number.isFinite(raw.seconds)) values.videoSeconds = normalizeVideoSeconds(String(raw.seconds));
         if (typeof raw.generateAudio === "boolean") values.videoGenerateAudio = String(raw.generateAudio);
         if (typeof raw.watermark === "boolean") values.videoWatermark = String(raw.watermark);
-        if (raw.mode === "frames" || raw.mode === "reference") values.videoMode = raw.mode;
+
     } else {
         if (typeof raw.voice === "string" && raw.voice) values.audioVoice = raw.voice;
         if (typeof raw.format === "string" && raw.format) values.audioFormat = raw.format;
@@ -97,9 +98,29 @@ export function CreateAgentGenerationCard({ item, config, log, actions, onConfir
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const [values, setValues] = useState<Partial<AiConfig>>(() => draftValues(kind, item.input, config));
     const [busy, setBusy] = useState(false);
+    const savedModes = useConfigStore((state) => state.config.videoReferenceModes);
+    const previousVideoModel = useRef<{ model: string; candidate: boolean } | undefined>(undefined);
+    const raw = item.input && typeof item.input === "object" ? item.input as Record<string, unknown> : {};
+    const rawMode = raw.mode === "frames" || raw.mode === "reference" ? raw.mode : undefined;
+    const { videoMode: storedHandMode, ...otherValues } = values;
+    const baseConfig = { ...config, ...otherValues };
+    const videoModel = baseConfig.videoModel || baseConfig.model;
+    const candidate = getUseGoodAIVideoCatalog(findGroupModel(baseConfig, videoModel)?.model).candidate;
+    const changedModel = previousVideoModel.current !== undefined && previousVideoModel.current.model !== videoModel &&
+        (candidate || previousVideoModel.current.candidate);
+    const handMode = changedModel ? undefined : storedHandMode;
+    const explicitMode = handMode ?? rawMode;
+    useLayoutEffect(() => {
+        previousVideoModel.current = { model: videoModel, candidate };
+        if (changedModel) setValues((current) => { const { videoMode: _mode, ...rest } = current; return rest; });
+    }, [videoModel, candidate, changedModel]);
     if (!kind) return null;
     const meta = kindMeta[kind];
-    const panelConfig = { ...config, ...values };
+    if (candidate) {
+        baseConfig.videoMode = defaultVideoReferenceMode(useConfigStore.getState().config, config.videoModel || config.model);
+    }
+    const preference = videoReferencePreference(baseConfig, videoModel, item.references?.length ?? 0, explicitMode);
+    const panelConfig = kind === "video" ? { ...baseConfig, videoMode: preference.mode } : baseConfig;
     const prompt = readPrompt(item.input);
     // 有生成记录时以记录状态为准，避免旧会话快照把已生成的卡片显示成「失败」或一直「生成中」。
     const displayStatus = log ? (log.status === "success" ? "done" : log.status === "failed" || log.status === "interrupted" ? "failed" : "generating") : item.status;
@@ -110,7 +131,11 @@ export function CreateAgentGenerationCard({ item, config, log, actions, onConfir
     const disabled = busy || item.status === "running" || item.status === "generating";
     const quantity = Number(panelConfig.count || "1");
     const invalidQuantity = kind === "image" && (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 10);
-    const update = (key: keyof AiConfig, value: string) => setValues((current) => ({ ...current, [key]: value }));
+    const update = (key: keyof AiConfig, value: string) => setValues((current) => {
+        const { videoMode, ...rest } = current;
+        const nextCandidate = key === "videoModel" && getUseGoodAIVideoCatalog(findGroupModel(config, value)?.model).candidate;
+        return { ...rest, ...(key === "videoModel" && value !== panelConfig.videoModel && (preference.candidate || nextCandidate) ? {} : { videoMode }), [key]: value };
+    });
 
     return (
         <div className="space-y-4">
@@ -135,21 +160,22 @@ export function CreateAgentGenerationCard({ item, config, log, actions, onConfir
                         {reference.storageKey ? <ImageThumbnail storageKey={reference.storageKey} alt={reference.name} className="size-full" /> : reference.url || reference.dataUrl ? <img src={reference.url || reference.dataUrl} alt={reference.name} className="size-full object-cover" /> : null}
                     </div>)}
                 </div> : null}
+                {kind === "video" && (explicitMode || savedModes?.[videoModel]) && !compact ? <p className="text-xs text-muted-foreground">本次图片用途：{panelConfig.videoMode === "frames" ? "指定帧" : "普通参考"}</p> : null}
                 {compact ? (item.status === "rejected" ? <p className="text-xs text-muted-foreground">已拒绝这张生成卡片，等 Agent 调整后续操作。</p> : null) : <>
                 <div className="flex flex-wrap items-center gap-2">
-                    <ModelPicker config={config} value={panelConfig[meta.modelKey]} capability={meta.capability} className="max-w-[220px]"
+                    <ModelPicker config={config} value={panelConfig[meta.modelKey]} capability={meta.capability} className="max-w-[220px]" disabled={kind === "video" && disabled}
                         onChange={(model) => update(meta.modelKey, model)} onMissingConfig={() => openConfigDialog(true, "builtin:channels")} />
                     <Popover>
                         <PopoverTrigger asChild>
-                            <Button type="button" variant="outline" className="h-8 min-w-0 rounded-full px-3 font-normal">
+                            <Button type="button" variant="outline" disabled={kind === "video" && disabled} className="h-8 min-w-0 rounded-full px-3 font-normal">
                                 <SlidersHorizontal data-icon="inline-start" />
                                 <span className="truncate">{summary(kind, panelConfig)}</span>
                             </Button>
                         </PopoverTrigger>
-                        <PopoverContent align="start" side="top" collisionPadding={12} onOpenAutoFocus={(event) => event.preventDefault()}
+                        <PopoverContent align="start" side="top" collisionPadding={12} inert={kind === "video" && disabled} onOpenAutoFocus={(event) => event.preventDefault()}
                             className="thin-scrollbar max-h-[min(560px,var(--radix-popover-content-available-height,70dvh))] w-[min(520px,calc(100vw-24px))] overflow-y-auto overscroll-contain p-4">
                             {kind === "image" ? <ImageSettingsPanel maxCount={10} config={{ ...panelConfig, model: panelConfig.imageModel || panelConfig.model }} onConfigChange={(patch) => setValues((current) => ({ ...current, ...patch }))} theme={theme} showTitle={false} className="w-full space-y-4" />
-                                : kind === "video" ? <VideoSettingsPanel config={{ ...panelConfig, model: panelConfig.videoModel || panelConfig.model }} references={{ images: item.references?.length ?? 0, videos: 0, audios: 0 }} onConfigChange={update} theme={theme} showTitle={false} className="w-full space-y-4" />
+                                : kind === "video" ? <VideoSettingsPanel config={{ ...panelConfig, model: panelConfig.videoModel || panelConfig.model }} references={{ images: item.references?.length ?? 0, videos: 0, audios: 0 }} referenceImages={item.references} videoModeOverride={explicitMode} onVideoModeChange={(videoMode) => setValues((current) => { const { videoMode: _previous, ...rest } = current; return { ...rest, ...(videoMode ? { videoMode } : {}) }; })} onConfigChange={update} theme={theme} showTitle={false} className="w-full space-y-4" />
                                     : <AudioSettingsPanel config={panelConfig} onConfigChange={update} theme={theme} showTitle={false} className="w-full space-y-4" />}
                         </PopoverContent>
                     </Popover>
@@ -158,7 +184,7 @@ export function CreateAgentGenerationCard({ item, config, log, actions, onConfir
                         <Button type="button" size="sm" disabled={disabled || !prompt || invalidQuantity} title={invalidQuantity ? "请调整生成张数（1–10）" : undefined} aria-busy={disabled} onClick={async () => {
                             if (busy) return;
                             setBusy(true);
-                            try { await onConfirm(values); } finally { setBusy(false); }
+                            try { await onConfirm({ ...otherValues, ...(explicitMode ? { videoMode: explicitMode } : {}) }); } finally { setBusy(false); }
                         }}>
                             {disabled ? <LoaderCircle className="size-4 animate-spin" /> : null}
                             {item.status === "generating" ? "生成中…" : "确认生成"}
