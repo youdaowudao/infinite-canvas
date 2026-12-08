@@ -145,7 +145,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, references, 
                     <SecondsInput value={seconds} integer={mainRelay} theme={theme} onCommit={(value) => onConfigChange("videoSeconds", String(value))} />
                     <span className="text-sm" style={{ color: theme.node.muted }}>s</span>
                 </div> : <p className="text-xs" style={{ color: theme.node.muted }}>当前 {videoSecondsLabel(config.videoSeconds)}</p>}
-                {mismatch ? <div role="status" className="text-xs font-medium" style={{ color: theme.node.text }}>{mismatch}{candidate ? <button type="button" className="ml-1 underline underline-offset-2" onClick={() => { if (advanced.current) { advanced.current.open = true; advanced.current.querySelector<HTMLButtonElement>("button")?.focus(); } }}>查看图片用途</button> : null}</div> : null}
+                {mismatch ? <div role="status" className="text-xs font-medium" style={{ color: theme.node.text }}>{mismatch}{candidate ? <button type="button" className="ml-1 underline underline-offset-2" onClick={() => { if (advanced.current) { advanced.current.open = true; (advanced.current.querySelector<HTMLElement>("button:not([disabled])") ?? advanced.current.querySelector<HTMLElement>("summary"))?.focus(); } }}>查看图片用途</button> : null}</div> : null}
             </SettingGroup>
             {candidate ? null : <SettingGroup title="模式" color={theme.node.muted}>
                 <div className="grid grid-cols-2 gap-2.5">
