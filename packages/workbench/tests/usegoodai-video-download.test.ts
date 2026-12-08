@@ -360,23 +360,6 @@ test("显式画图目标重连保留手选，隐藏默认不提前失败；视�
     useCallScriptStore.setState({ scripts: [], removedBuiltinIds: [] });
 });
 
-test("同Key重连采用新目录及明确空结果，不把旧缓存复制回去", async () => {
-    const { cachedUseGoodAIVideoSpec, cacheUseGoodAIVideoSpecs } = await import("../src/services/api/usegoodai-video-references");
-    const imageScript = { ...builtinCallScripts.find((item) => item.id === "openai-image")!, id: "custom-image" };
-    useCallScriptStore.setState({ scripts: [imageScript], removedBuiltinIds: [] });
-    catalogNames = [connection.modelId, model, "gpt-test"];
-    const current = () => useConfigStore.getState().config.channels.find((item) => item.id === managedId)!.groups[0].models.find((item) => item.name === model)!;
-    cacheUseGoodAIVideoSpecs([current()], new Map([[model, spec]]));
-    const restricted = { ...spec, combinations: [{ ...spec.combinations[0], references: { ...spec.combinations[0].references, allow_image_base64: false } }] };
-    catalogSpecs = new Map([[model, restricted]]);
-    assert.equal(await reconnect(), undefined);
-    assert.deepEqual(cachedUseGoodAIVideoSpec(current()), restricted);
-    catalogSpecs = new Map();
-    assert.equal(await reconnect(), undefined);
-    assert.equal(cachedUseGoodAIVideoSpec(current()), undefined);
-    useCallScriptStore.setState({ scripts: [], removedBuiltinIds: [] });
-});
-
 test("主站成片仅在顶层 INVALID_API_KEY 时记录原 Key 失效，嵌套上游 401 不误标", async (t) => {
     const call = { ...callFor("grok2api-video"), groupId: managedId };
     t.mock.method(axios, "request", async (request: any) => ({ data: completed(), status: 200, headers: {}, config: request }));
@@ -387,8 +370,6 @@ test("主站成片仅在顶层 INVALID_API_KEY 时记录原 Key 失效，嵌套�
     await assert.rejects(adapter.queryVideoTask({ call, taskId }), { code: "MODEL_AUTH" });
     assert.ok((await readUseGoodAIAccount("1")).invalidChannelIds?.includes(managedId));
 });
-
-
 
 test("受管首次导入不把 Nano 或 Gemini 自动接到同 ID 覆盖脚本", async (t) => {
     t.after(() => useCallScriptStore.setState({ scripts: [], pluginScripts: [] }));

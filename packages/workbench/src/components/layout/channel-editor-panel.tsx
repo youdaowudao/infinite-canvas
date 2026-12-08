@@ -14,7 +14,6 @@ import { toast } from "sonner";
 import { ModelIcon } from "@workbench/components/model-icon";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { network } from "@workbench/services/network/runtime";
-import { beginUseGoodAIVideoSpecRead, cacheUseGoodAIVideoSpecs, isUseGoodAIVideoSpecReadCurrent } from "@workbench/services/api/usegoodai-video-references";
 import { defaultCallScriptId, defaultUseGoodAIScriptId, detectChannelModel, detectUseGoodAIModel, normalizeUseGoodAIModel, refreshUseGoodAIVideoModel } from "@workbench/lib/model-utils";
 import { channels } from "@workbench/services/channels/runtime";
 import { channelWrites, createModelGroup, useConfigStore } from "@workbench/stores/use-config-store";
@@ -39,7 +38,7 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel }: {
     const [manual, setManual] = useState("");
     const [listFormat, setListFormat] = useState<ModelListFormat>("openai");
     const [loading, setLoading] = useState(false);
-    const [fetched, setFetched] = useState<(FetchedModelList & { version: number }) | null>(null);
+    const [fetched, setFetched] = useState<FetchedModelList | null>(null);
     const request = useRef<AbortController | null>(null);
     const [callTarget, setCallTarget] = useState<{ model: ChannelModel; trigger: HTMLButtonElement } | null>(null);
     const group = channel.groups.find((item) => item.id === groupId);
@@ -83,14 +82,10 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel }: {
         patchGroup({ models: group!.models.filter((model) => !names.has(model.name)) });
         setSelected((current) => new Set([...current].filter((name) => !names.has(name))));
     };
-    const addModels = (names: string[], videoModels?: ReadonlyMap<string, VideoRelaySpec>, catalogNames?: string[], version?: number) => {
+    const addModels = (names: string[], videoModels?: ReadonlyMap<string, VideoRelaySpec>, catalogNames?: string[]) => {
         const current = useConfigStore.getState().config.channels.find((item) => item.id === channel.id)!;
         const active = current.groups.find((item) => item.id === groupId);
         if (!active) return;
-        if (network.kind === "browser" && version !== undefined && !isUseGoodAIVideoSpecReadCurrent(active.models, version)) {
-            toast.info("模型目录已更新，请重新拉取后选择。", workbenchMessageOptions.info);
-            return;
-        }
         const refreshed = active.models.map((original) => {
             const model = network.kind === "browser" && callScriptsLoaded && catalogNames?.includes(original.name) ? normalizeUseGoodAIModel(original, [...savedScripts, ...pluginScripts]) : original;
             if (!videoModels) return model;
@@ -99,10 +94,6 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel }: {
         const next = [...refreshed, ...names.filter((name) => !active.models.some((model) => model.name === name))
             .map((name) => network.kind === "browser" ? detectUseGoodAIModel(name, videoModels, [...savedScripts, ...pluginScripts]) : detectChannelModel(name))];
         if (JSON.stringify(next) !== JSON.stringify(active.models)) onChange({ ...current, groups: current.groups.map((item) => item.id === groupId ? { ...item, models: next } : item) });
-        if (network.kind === "browser" && videoModels && version !== undefined) {
-            const published = useConfigStore.getState().config.channels.find((item) => item.id === channel.id)?.groups.find((item) => item.id === groupId);
-            if (published && published.apiKey === active.apiKey) cacheUseGoodAIVideoSpecs(published.models, videoModels, version);
-        }
         setSearch("");
     };
     const addManual = () => {
@@ -121,19 +112,16 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel }: {
         setLoading(true);
         try {
             await channelWrites.flush();
-            const version = beginUseGoodAIVideoSpecRead();
             let videoModels: ReadonlyMap<string, VideoRelaySpec> | undefined;
             const models = [...new Set(await channels.listModels(channel, group!, network.kind === "browser" ? "openai" : listFormat, controller.signal, (names) => { videoModels = names; }))];
             if (controller.signal.aborted) return;
-            const currentGroup = useConfigStore.getState().config.channels.find((item) => item.id === channel.id)?.groups.find((item) => item.id === groupId);
-            if (network.kind === "browser" && videoModels && currentGroup && currentGroup.apiKey === group?.apiKey) cacheUseGoodAIVideoSpecs(currentGroup.models, videoModels, version);
             if (!models.length) {
                 toast.info("未获取到可用模型", workbenchMessageOptions.info);
             } else if (models.length > 5) {
-                if (videoModels || network.kind === "browser") addModels([], videoModels, models, version);
-                setFetched({ models, videoModels, trigger, signal: controller.signal, version });
+                if (videoModels || network.kind === "browser") addModels([], videoModels, models);
+                setFetched({ models, videoModels, trigger, signal: controller.signal });
             } else {
-                addModels(models, videoModels, models, version);
+                addModels(models, videoModels, models);
                 toast.success(`已拉取 ${models.length} 个模型`, workbenchMessageOptions.success);
             }
         } catch (error) {
@@ -240,7 +228,7 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel }: {
                     </div>
                 ) : <div className="py-8 text-center text-sm text-(--channel-secondary)">选择或新增 Key 分组，填写密钥并管理模型。</div>}
             </div>
-            {fetched && group ? <ModelSelectModal group={group} {...fetched} onConfirm={(names) => addModels(names, fetched.videoModels, fetched.models, fetched.version)} onClose={() => setFetched(null)} /> : null}
+            {fetched && group ? <ModelSelectModal group={group} {...fetched} onConfirm={(names) => addModels(names, fetched.videoModels, fetched.models)} onClose={() => setFetched(null)} /> : null}
             {callTarget ? <ModelCallSelectModal {...callTarget} onSelect={updateModel} onClose={() => setCallTarget(null)} /> : null}
         </div>
     );

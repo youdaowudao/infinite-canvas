@@ -7,7 +7,7 @@ const axiosPackage = createRequire(new URL("../../model-runtime/package.json", i
 const { default: axios } = await import(new URL("./index.js", pathToFileURL(axiosPackage)).href);
 import { beforeEach, test } from "node:test";
 import { createMemoryStorage } from "./helpers/storage";
-import { initializeStorage, storage } from "../src/services/storage/runtime";
+import { initializeStorage } from "../src/services/storage/runtime";
 import { initializeNetwork } from "../src/services/network/runtime";
 import { initializeChannels } from "../src/services/channels/runtime";
 import { initializeModels } from "../src/services/api/models/runtime";
@@ -20,13 +20,10 @@ initializeNetwork({ kind: "browser", url: (url) => url });
 let catalog = new Map<string, VideoRelaySpec>();
 let failure: Error | undefined;
 let reads = 0;
-let beforeCatalogResponse: (() => void) | undefined;
-const catalogReplies: (() => Promise<Map<string, VideoRelaySpec>>)[] = [];
 initializeChannels({ load: async () => [], save: async (value) => value, listModels: async (_channel, _group, _format, _signal, receive) => {
     reads++;
     if (failure) throw failure;
-    beforeCatalogResponse?.();
-    receive?.(catalogReplies.length ? await catalogReplies.shift()!() : catalog);
+    receive?.(catalog);
     return ["test-video"];
 } });
 let submissions = 0;
@@ -42,10 +39,10 @@ Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
     setItem: (key: string, value: string) => { if (storageFails) throw new Error("quota"); preferenceStorage.set(key, value); },
     removeItem: (key: string) => preferenceStorage.delete(key),
 } });
-const { defaultConfig, useConfigStore, saveVideoReferenceMode, validVideoReferenceModes, resolveModelRequestConfig, updateChannels } = await import("../src/stores/use-config-store");
+const { defaultConfig, useConfigStore, saveVideoReferenceMode, validVideoReferenceModes } = await import("../src/stores/use-config-store");
 const { callScriptsReady, useCallScriptStore } = await import("../src/stores/use-call-script-store");
 const { prepareVideoGeneration, createVideoGenerationTask } = await import("../src/services/api/video");
-const { videoReferencePreference, readUseGoodAIVideoSpec, cachedUseGoodAIVideoSpec, cacheUseGoodAIVideoSpecs, beginUseGoodAIVideoSpecRead, copyUseGoodAIVideoSpecs, isUseGoodAIVideoSpecReadCurrent } = await import("../src/services/api/usegoodai-video-references");
+const { videoReferencePreference } = await import("../src/services/api/usegoodai-video-references");
 await callScriptsReady;
 beforeEach((t) => {
     const unexpectedNetwork = () => { throw new Error("协议回归禁止真实网络请求"); };
@@ -277,199 +274,4 @@ test("已知Base64与用途冲突在准备阶段拒绝，普通参考的许可�
     value.videoMode = "reference";
     await assert.doesNotReject(prepareVideoGeneration(value, "test", [inlineImage], { protectVideoMode: true, strictVideoMode: true }));
     assert.equal(submissions, before);
-});
-
-test("较早目录回执不能覆盖新目录的Base64禁令，准备前仍应拒绝", async () => {
-    const value = config("usegoodai-video", false);
-    const forbidden = { ...spec, combinations: [{ ...spec.combinations[0], references: { ...spec.combinations[0].references, allow_image_base64: false } }] };
-    catalog = new Map([["test-video", spec]]);
-    beforeCatalogResponse = () => useConfigStore.setState({ config: { ...value, channels: [{ ...value.channels[0], groups: [{ ...value.channels[0].groups[0], models: [{ ...value.channels[0].groups[0].models[0], videoSpec: forbidden }] }] }] } });
-    try {
-        await assert.rejects(prepareVideoGeneration(value, "test", [{ ...image, url: "data:image/png;base64,YQ==" }], { protectVideoMode: true }), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
-    } finally { beforeCatalogResponse = undefined; }
-});
-
-test("较早目录的禁令不覆盖新目录已放宽的Base64许可", async () => {
-    const value = config("usegoodai-video", false);
-    const forbidden = { ...spec, combinations: [{ ...spec.combinations[0], references: { ...spec.combinations[0].references, allow_image_base64: false } }] };
-    catalog = new Map([["test-video", forbidden]]);
-    beforeCatalogResponse = () => useConfigStore.setState({ config: { ...value, channels: [{ ...value.channels[0], groups: [{ ...value.channels[0].groups[0], models: [{ ...value.channels[0].groups[0].models[0], videoSpec: spec }] }] }] } });
-    try {
-        await assert.doesNotReject(prepareVideoGeneration(value, "test", [{ ...image, url: "data:image/png;base64,YQ==" }], { protectVideoMode: true }));
-    } finally { beforeCatalogResponse = undefined; }
-});
-
-test("同模型并发懒读乱序返回时，较早请求不能覆盖后发请求的目录", async () => {
-    const value = config("usegoodai-video", false);
-    const call = resolveModelRequestConfig(value, value.model);
-    let firstReply!: (value: Map<string, VideoRelaySpec>) => void;
-    let secondReply!: (value: Map<string, VideoRelaySpec>) => void;
-    catalogReplies.push(() => new Promise((resolve) => { firstReply = resolve; }), () => new Promise((resolve) => { secondReply = resolve; }));
-    const first = readUseGoodAIVideoSpec(call);
-    const second = readUseGoodAIVideoSpec(call);
-    const newest = { ...spec, combinations: [{ ...spec.combinations[0], references: { ...spec.combinations[0].references, allow_image_base64: false } }] };
-    secondReply(new Map([["test-video", newest]]));
-    assert.equal(await second, newest);
-    firstReply(new Map([["test-video", spec]]));
-    assert.equal(await first, spec);
-    assert.equal(cachedUseGoodAIVideoSpec(value.channels[0].groups[0].models[0]), newest);
-});
-
-test("模型对象更换且新目录确认无规格时，不用旧回执的传输禁令", async () => {
-    const value = config("usegoodai-video", false);
-    let finishOld!: (value: Map<string, VideoRelaySpec>) => void;
-    catalogReplies.push(() => new Promise((resolve) => { finishOld = resolve; }));
-    const preparing = prepareVideoGeneration(value, "test", [{ ...image, url: "data:image/png;base64,YQ==" }], { protectVideoMode: true });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    const next = { ...value, channels: [{ ...value.channels[0], groups: [{ ...value.channels[0].groups[0], models: [{ ...value.channels[0].groups[0].models[0] }] }] }] };
-    useConfigStore.setState({ config: next });
-    catalog = new Map();
-    await readUseGoodAIVideoSpec(resolveModelRequestConfig(next, next.model));
-    const forbidden = { ...spec, combinations: [{ ...spec.combinations[0], references: { ...spec.combinations[0].references, allow_image_base64: false } }] };
-    finishOld(new Map([["test-video", forbidden]]));
-    await assert.doesNotReject(preparing);
-});
-
-test("并发候选准备中先发先返回时可用本次目录，不因后发尚未返回而误取消", async () => {
-    const value = config("openai-video", false);
-    let firstReply!: (value: Map<string, VideoRelaySpec>) => void;
-    let secondReply!: (value: Map<string, VideoRelaySpec>) => void;
-    catalogReplies.push(() => new Promise((resolve) => { firstReply = resolve; }), () => new Promise((resolve) => { secondReply = resolve; }));
-    const first = prepareVideoGeneration(value, "first", [image], { protectVideoMode: true });
-    const second = prepareVideoGeneration(value, "second", [image], { protectVideoMode: true });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    firstReply(new Map([["test-video", spec]]));
-    assert.equal((await first).request.call.scriptId, "usegoodai-video");
-    secondReply(new Map([["test-video", spec]]));
-    await assert.doesNotReject(second);
-});
-
-test("相同模型列表刷新确认无规格也清除懒读缓存，旧回执不能再写回", async () => {
-    const value = config("usegoodai-video", false);
-    const model = value.channels[0].groups[0].models[0];
-    catalog = new Map([["test-video", spec]]);
-    await readUseGoodAIVideoSpec(resolveModelRequestConfig(value, value.model));
-    assert.equal(cachedUseGoodAIVideoSpec(model), spec);
-    cacheUseGoodAIVideoSpecs([model], new Map());
-    assert.equal(cachedUseGoodAIVideoSpec(model), undefined);
-    const before = reads;
-    await assert.doesNotReject(prepareVideoGeneration(value, "test", [image], { protectVideoMode: true }));
-    assert.equal(reads, before);
-});
-
-test("并发先返回的目录在本地图片读取后仍拦截Base64禁令", async (t) => {
-    const { createBrowserModels } = await import("../src/services/api/models/browser");
-    const previous = Object.getOwnPropertyDescriptor(globalThis, "FileReader");
-    Object.defineProperty(globalThis, "FileReader", { configurable: true, value: class {
-        result = "";
-        onload?: () => void;
-        readAsDataURL(blob: Blob) { void blob.arrayBuffer().then((bytes) => { this.result = `data:${blob.type};base64,${Buffer.from(bytes).toString("base64")}`; this.onload?.(); }); }
-    } });
-    t.after(() => { if (previous) Object.defineProperty(globalThis, "FileReader", previous); else Reflect.deleteProperty(globalThis, "FileReader"); });
-    const value = config("openai-video", false);
-    let firstReply!: (value: Map<string, VideoRelaySpec>) => void;
-    let secondReply!: (value: Map<string, VideoRelaySpec>) => void;
-    catalogReplies.push(() => new Promise((resolve) => { firstReply = resolve; }), () => new Promise((resolve) => { secondReply = resolve; }));
-    const localImage = { id: "local", name: "local.png", type: "image/png", storageKey: "synthetic-local" };
-    await storage.images.setItem(localImage.storageKey, new Blob(["a"], { type: "image/png" }));
-    const first = prepareVideoGeneration(value, "first", [localImage], { protectVideoMode: true });
-    const second = prepareVideoGeneration(value, "second", [image], { protectVideoMode: true });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    const forbidden = { ...spec, combinations: [{ ...spec.combinations[0], references: { ...spec.combinations[0].references, allow_image_base64: false } }] };
-    firstReply(new Map([["test-video", forbidden]]));
-    const ready = await first;
-    let posts = 0;
-    t.mock.method(axios, "request", async () => { posts++; return { data: { id: "unexpected" }, status: 200, headers: {}, config: {} }; });
-    try {
-        await assert.rejects(createBrowserModels().createVideoTask(ready.request, { validateBeforeVideoSubmit: ready.assertCurrent }), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
-        assert.equal(posts, 0);
-    } finally {
-        secondReply(new Map([["test-video", forbidden]]));
-        await second;
-    }
-});
-
-test("三次并发读取采用最新成功回执，尚未返回的后发请求不挡住更新", async () => {
-    const value = config("usegoodai-video", false);
-    const call = resolveModelRequestConfig(value, value.model);
-    const replies: ((value: Map<string, VideoRelaySpec>) => void)[] = [];
-    for (let index = 0; index < 3; index++) catalogReplies.push(() => new Promise((resolve) => { replies.push(resolve); }));
-    const first = readUseGoodAIVideoSpec(call), second = readUseGoodAIVideoSpec(call), third = readUseGoodAIVideoSpec(call);
-    replies[0](new Map([["test-video", spec]]));
-    await first;
-    const forbidden = { ...spec, combinations: [{ ...spec.combinations[0], references: { ...spec.combinations[0].references, allow_image_base64: false } }] };
-    replies[1](new Map([["test-video", forbidden]]));
-    await second;
-    assert.equal(cachedUseGoodAIVideoSpec(value.channels[0].groups[0].models[0]), forbidden);
-    replies[2](new Map([["test-video", forbidden]]));
-    await third;
-});
-
-test("准备完成后模型对象重建且目录未确认，实际提交取消", async () => {
-    const value = config("usegoodai-video", false);
-    catalog = new Map([["test-video", spec]]);
-    const ready = await prepareVideoGeneration(value, "test", [image], { protectVideoMode: true });
-    useConfigStore.setState({ config: { ...value, channels: [{ ...value.channels[0], groups: [{ ...value.channels[0].groups[0], models: [{ ...value.channels[0].groups[0].models[0] }] }] }] } });
-    assert.throws(ready.assertCurrent, { code: "SCRIPT_REFERENCE_UPLOAD_FAILED" });
-});
-
-test("刷新回执优先于旧持久化规格并按发起顺序应用，发布新对象保留已确认空目录", () => {
-    const value = config();
-    const model = value.channels[0].groups[0].models[0];
-    const oldVersion = beginUseGoodAIVideoSpecRead();
-    const newVersion = beginUseGoodAIVideoSpecRead();
-    const forbidden = { ...spec, combinations: [{ ...spec.combinations[0], references: { ...spec.combinations[0].references, allow_image_base64: false } }] };
-    cacheUseGoodAIVideoSpecs([model], new Map([[model.name, forbidden]]), newVersion);
-    cacheUseGoodAIVideoSpecs([model], new Map([[model.name, spec]]), oldVersion);
-    assert.equal(cachedUseGoodAIVideoSpec(model), forbidden);
-    assert.equal(isUseGoodAIVideoSpecReadCurrent([model], oldVersion), false);
-    cacheUseGoodAIVideoSpecs([model], new Map());
-    assert.equal(cachedUseGoodAIVideoSpec(model), undefined);
-    const published = { ...model };
-    copyUseGoodAIVideoSpecs([model], [published]);
-    assert.equal(cachedUseGoodAIVideoSpec(published), undefined);
-});
-
-test("后台发布模型对象后，较新懒读回执仍更新当前对象并拒绝已知禁令", async () => {
-    const value = config("usegoodai-video", false);
-    const oldModel = value.channels[0].groups[0].models[0];
-    const oldVersion = beginUseGoodAIVideoSpecRead();
-    let respond!: (value: Map<string, VideoRelaySpec>) => void;
-    catalogReplies.push(() => new Promise((resolve) => { respond = resolve; }));
-    const preparing = prepareVideoGeneration(value, "test", [{ ...image, url: "data:image/png;base64,YQ==" }], { protectVideoMode: true });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    cacheUseGoodAIVideoSpecs([oldModel], new Map([[oldModel.name, spec]]), oldVersion);
-    const published = { ...oldModel, videoSpec: spec };
-    cacheUseGoodAIVideoSpecs([published], new Map([[oldModel.name, spec]]), oldVersion);
-    useConfigStore.setState({ config: { ...value, channels: [{ ...value.channels[0], groups: [{ ...value.channels[0].groups[0], models: [published] }] }] } });
-    const forbidden = { ...spec, combinations: [{ ...spec.combinations[0], references: { ...spec.combinations[0].references, allow_image_base64: false } }] };
-    respond(new Map([[oldModel.name, forbidden]]));
-    await assert.rejects(preparing, { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
-    assert.equal(cachedUseGoodAIVideoSpec(published), forbidden);
-});
-
-test("实际渠道改名重建模型时保留新目录版本，晚到旧回执不能覆盖", async () => {
-    const value = config("usegoodai-video", false);
-    value.channels[0].baseUrl = "https://api.usegoodai.com";
-    const oldVersion = beginUseGoodAIVideoSpecRead();
-    const model = value.channels[0].groups[0].models[0];
-    const forbidden = { ...spec, combinations: [{ ...spec.combinations[0], references: { ...spec.combinations[0].references, allow_image_base64: false } }] };
-    cacheUseGoodAIVideoSpecs([model], new Map([[model.name, forbidden]]));
-    await updateChannels([{ ...value.channels[0], name: "renamed" }]);
-    const next = useConfigStore.getState().config.channels[0].groups[0].models[0];
-    assert.notEqual(next, model);
-    assert.equal(cachedUseGoodAIVideoSpec(next), forbidden);
-    assert.equal(isUseGoodAIVideoSpecReadCurrent([next], oldVersion), false);
-    cacheUseGoodAIVideoSpecs([next], new Map([[next.name, spec]]), oldVersion);
-    assert.equal(cachedUseGoodAIVideoSpec(next), forbidden);
-});
-
-test("重载得到不同持久化目录时，不把本页旧缓存覆盖到新规格", () => {
-    const value = config();
-    const old = value.channels[0].groups[0].models[0];
-    cacheUseGoodAIVideoSpecs([old], new Map([[old.name, spec]]));
-    const currentSpec = { ...spec, combinations: [{ ...spec.combinations[0], references: noReferences }] };
-    const reloaded = { ...old, videoSpec: currentSpec };
-    copyUseGoodAIVideoSpecs([old], [reloaded]);
-    assert.equal(cachedUseGoodAIVideoSpec(reloaded), currentSpec);
 });

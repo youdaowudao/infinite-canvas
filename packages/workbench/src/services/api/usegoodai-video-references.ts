@@ -10,35 +10,9 @@ import { network } from "../network/runtime";
 import { callScriptSource } from "../../stores/use-call-script-store";
 
 const recoveredSpecs = new WeakMap<ChannelModel, VideoRelaySpec | null>();
-const appliedSpecReads = new WeakMap<ChannelModel, number>();
-let specReadVersion = 0;
-export function beginUseGoodAIVideoSpecRead() { return ++specReadVersion; }
-export function isUseGoodAIVideoSpecReadCurrent(models: ChannelModel[], version: number) {
-    return models.every((model) => version >= (appliedSpecReads.get(model) ?? 0));
-}
-
-export function cacheUseGoodAIVideoSpecs(models: ChannelModel[], specs: ReadonlyMap<string, VideoRelaySpec>, version = beginUseGoodAIVideoSpecRead()) {
-    for (const model of models) {
-        if (version < (appliedSpecReads.get(model) ?? 0)) continue;
-        appliedSpecReads.set(model, version);
-        recoveredSpecs.set(model, specs.get(model.name) ?? null);
-    }
-}
-
-export function copyUseGoodAIVideoSpecs(previous: ChannelModel[], current: ChannelModel[]) {
-    for (const model of current) {
-        const old = previous.find((item) => item.name === model.name);
-        if (!old || !recoveredSpecs.has(old)) continue;
-        if (!appliedSpecReads.has(model) && JSON.stringify(old.videoSpec) !== JSON.stringify(model.videoSpec)) continue;
-        const version = appliedSpecReads.get(old) ?? 0;
-        if (version < (appliedSpecReads.get(model) ?? 0)) continue;
-        recoveredSpecs.set(model, recoveredSpecs.get(old)!);
-        appliedSpecReads.set(model, version);
-    }
-}
 
 export function cachedUseGoodAIVideoSpec(model: ChannelModel | undefined) {
-    return model && recoveredSpecs.has(model) ? recoveredSpecs.get(model) ?? undefined : model?.videoSpec;
+    return model?.videoSpec ?? (model ? recoveredSpecs.get(model) ?? undefined : undefined);
 }
 
 /** 与实际调用路由一致：仅主站脚本或浏览器可恢复到主站的默认脚本使用目录。 */
@@ -68,8 +42,8 @@ export async function readUseGoodAIVideoSpec(call: ModelCall, signal?: AbortSign
     const target = findModelGroup(useConfigStore.getState().config.channels, call.groupId);
     const model = target?.group.models.find((item) => item.name === call.model);
     if (!target || !model || target.group.apiKey !== call.apiKey) throw new ModelExecutionError("MODEL_CONFIG_MISSING");
-    if (recoveredSpecs.has(model)) return recoveredSpecs.get(model) ?? undefined;
     if (model.videoSpec) return model.videoSpec;
+    if (recoveredSpecs.has(model)) return recoveredSpecs.get(model) ?? undefined;
     if (isUseGoodAIManagedId(call.groupId)) {
         const account = getUseGoodAIAccountSignal();
         signal = signal ? AbortSignal.any([signal, account]) : account;
@@ -77,7 +51,6 @@ export async function readUseGoodAIVideoSpec(call: ModelCall, signal?: AbortSign
         signal.throwIfAborted();
     }
     let specs: ReadonlyMap<string, VideoRelaySpec> | undefined;
-    const read = beginUseGoodAIVideoSpecRead();
     try { await channels.listModels(target.channel, target.group, "openai", signal, (value) => { specs = value; }); }
     catch { signal?.throwIfAborted(); throw new ModelExecutionError("SCRIPT_REFERENCE_IMAGE_LIMIT", "暂时无法核实模型的参考图规格，请重试。"); }
     signal?.throwIfAborted();
@@ -85,9 +58,7 @@ export async function readUseGoodAIVideoSpec(call: ModelCall, signal?: AbortSign
     if (!current || current.group.apiKey !== call.apiKey) throw new ModelExecutionError("MODEL_CONFIG_MISSING");
     if (!specs) throw new ModelExecutionError("SCRIPT_REFERENCE_IMAGE_LIMIT", "主站视频规格暂不可用，请稍后重试。");
     const spec = specs.get(call.model);
-    const currentModels = current.group.models.filter((item) => item.name === call.model &&
-        (item === model || !item.videoSpec || appliedSpecReads.has(item)));
-    cacheUseGoodAIVideoSpecs([model, ...currentModels], specs, read);
+    recoveredSpecs.set(model, spec ?? null);
     return spec;
 }
 
