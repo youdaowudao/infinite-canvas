@@ -1089,6 +1089,15 @@ for (const response of [{ status: "expired" }, { status: "done", video: { url: v
     });
 }
 
+fixtures.push({ id: "usegoodai-responses-image", cases: [{
+    name: "本站 Responses 图片格式独立于 image_generation 工具",
+    steps: [{ method: "post", url: root + "/v1/responses", headers: bearer,
+        data: { model: "test-model", input: [{ role: "user", content: [{ type: "input_text", text: "测试提示词" }] }], stream: false,
+            response_format: { type: "image", mime_type: "image/png", aspect_ratio: "1:1", image_size: "1K" } },
+        response: { output: [{ type: "image", url: imageUrl }] } }],
+    result: [imageUrl],
+}] });
+
 test("每个内置脚本都有独立输入输出样例，且 ID 不重复", () => {
     const actual = builtinCallScripts.map((script) => script.id).sort();
     const covered = fixtures.map((fixture) => fixture.id).sort();

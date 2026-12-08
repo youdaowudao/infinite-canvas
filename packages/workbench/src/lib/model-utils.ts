@@ -1,5 +1,6 @@
 import type { ChannelModel, VideoRelaySpec } from "@infinite-canvas/shared/channels";
-import type { ModelCapability } from "@infinite-canvas/shared/models";
+import type { CallScript, ModelCapability } from "@infinite-canvas/shared/models";
+import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
 
 const VIDEO_KEYWORDS = ["video", "sora", "veo", "kling", "hailuo", "seedance", "vidu", "runway", "luma", "pixverse", "gemini-omni", "即梦", "可灵", "海螺"];
 const AUDIO_KEYWORDS = ["audio", "tts", "speech", "voice", "music", "sound", "suno", "lyria"];
@@ -36,18 +37,64 @@ export function detectChannelModel(name: string) {
     return { name, capability, scriptId: defaultCallScriptId(name, capability) };
 }
 
-/** Muse 语音原预选为聊天音频，主站实际走 Speech；保留用户其他脚本选择。 */
-export function normalizeUseGoodAIModel(model: ChannelModel): ChannelModel {
+const nanoBananaModels = new Set(["nano-banana-2", "nano-banana-2.1", "nano-banana-pro"]);
+const incompatibleNanoScripts = new Set(["gemini-image", "openai-image", "openai-chat-image", "openai-responses-image", "grok-image", "agnes-image"]);
+
+/** 只修正已确认不匹配的本站内置选择，其他脚本 ID 保留。 */
+export function normalizeUseGoodAIModel(model: ChannelModel, customScripts: readonly Pick<CallScript, "id">[] = []): ChannelModel {
+    if (customScripts.some((script) => script.id === model.scriptId)) return model;
+    const assign = (scriptId: string) => customScripts.some((script) => script.id === scriptId) ? model : { ...model, scriptId };
+    if (model.capability === "image") {
+        if (nanoBananaModels.has(model.name) && (!model.scriptId || incompatibleNanoScripts.has(model.scriptId))) {
+            return assign("usegoodai-responses-image");
+        }
+        const name = model.name.trim().toLowerCase();
+        if (name.startsWith("gemini-") && (name.endsWith("-image") || name.includes("-image-")) &&
+            (!model.scriptId || model.scriptId === "gemini-image")) {
+            return assign("openai-image");
+        }
+    }
     return model.name === "muse-tts" && model.capability === "audio" && (!model.scriptId || model.scriptId === "openai-chat-audio")
-        ? { ...model, scriptId: "openai-audio" } : model;
+        ? assign("openai-audio") : model;
+}
+
+const unsupportedUseGoodAIScripts = new Set(["gemini-image", "gemini-text", "gemini-video", "anthropic-text", "wan-video", "kling-video", "hailuo-video", "vidu-video", "agnes-video"]);
+
+/** 同一规则供主站选择器和新建调用使用；自定义源码及未知脚本不按品牌拦截。 */
+export function useGoodAIScriptIssue(model: string, script: Pick<CallScript, "id" | "source"> | undefined, builtin = true) {
+    if (!builtin || !script || !builtinCallScripts.some((item) => item.id === script.id && item.source === script.source)) return;
+    if (unsupportedUseGoodAIScripts.has(script.id) || (nanoBananaModels.has(model) && incompatibleNanoScripts.has(script.id))) {
+        return "此内置调用方式不适用于本站当前接口，请在渠道设置中选择兼容的调用方式。";
+    }
+}
+
+/** 新增或切换用途时，只选择未被覆盖的本站内置协议。 */
+export function defaultUseGoodAIScriptId(name: string, capability: ModelCapability, customScripts: readonly Pick<CallScript, "id">[] = []) {
+    // 新目录尚无用户绑定，不能把猜测的旧默认 ID 当成用户选择。
+    const normalized = normalizeUseGoodAIModel({ name, capability });
+    const id = normalized.scriptId ?? defaultCallScriptId(name, capability);
+    return customScripts.some((script) => script.id === id) ? "" : id;
 }
 
 /** 仅将目录明确声明的通用视频模型匹配至主站 JSON 协议。 */
-export function detectUseGoodAIModel(name: string, videoModels?: ReadonlyMap<string, VideoRelaySpec>) {
-    const model = normalizeUseGoodAIModel(detectChannelModel(name));
+export function detectUseGoodAIModel(name: string, videoModels?: ReadonlyMap<string, VideoRelaySpec>, customScripts: readonly Pick<CallScript, "id">[] = []) {
+    const detected = detectChannelModel(name);
+    const available = (id: string) => customScripts.some((script) => script.id === id) ? "" : id;
+    const model = { ...detected, scriptId: defaultUseGoodAIScriptId(name, detected.capability, customScripts) };
     const videoSpec = videoModels?.get(name);
     return videoSpec
-        ? { name, capability: "video" as const, scriptId: "usegoodai-video", ...(videoSpec ? { videoSpec } : {}) } : model;
+        ? { name, capability: "video" as const, scriptId: customScripts.some((script) => script.id === "usegoodai-video") ? available(defaultCallScriptId(name, "video")) : "usegoodai-video", videoSpec } : model;
+}
+
+/** 手工目录刷新单独更新规格，不能借默认 ID 覆盖用户或插件的源码。 */
+export function refreshUseGoodAIVideoModel(model: ChannelModel, videoModels: ReadonlyMap<string, VideoRelaySpec>, customScripts: readonly Pick<CallScript, "id">[] | null) {
+    if (!customScripts) return model;
+    const { videoSpec: _previous, ...existing } = model;
+    const spec = videoModels.get(model.name);
+    if (!spec) return existing;
+    const automatic = !customScripts.some((script) => script.id === model.scriptId) &&
+        (model.scriptId === defaultCallScriptId(model.name, model.capability) || model.scriptId === "usegoodai-video");
+    return automatic ? { ...existing, ...detectUseGoodAIModel(model.name, videoModels, customScripts) } : { ...existing, videoSpec: spec };
 }
 
 /**

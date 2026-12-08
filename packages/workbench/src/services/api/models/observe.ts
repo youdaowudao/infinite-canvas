@@ -1,6 +1,7 @@
 import type { ModelExecutionConfig } from "@infinite-canvas/shared/model-execution";
 import type { ModelCallFinished, ModelCallKind, ModelCallRequest, ModelCallResponse, ModelCallStarted, ModelCallUpstream, ModelCallUsage } from "@infinite-canvas/shared/model-calls";
 import { ModelExecutionError, modelErrorMessages } from "@infinite-canvas/shared/model-http";
+import { redactMediaText } from "@infinite-canvas/model-runtime/script";
 import { emitPluginEvent } from "@workbench/lib/plugins/runtime";
 import { findModelGroup, useConfigStore } from "@workbench/stores/use-config-store";
 import type { ModelAdapter } from "./types";
@@ -24,7 +25,8 @@ export function startModelCall(kind: ModelCallKind, config: ModelExecutionConfig
         finished = true;
         emitPluginEvent("model.call.finished", {
             ...started, status: signal?.aborted ? "cancelled" : status,
-            finishedAt: Date.now(), durationMs: performance.now() - clock, usage, errorMessage, errorCode, response,
+            finishedAt: Date.now(), durationMs: performance.now() - clock, usage,
+            errorMessage: errorMessage && redactMediaText(errorMessage), errorCode, response,
             ...(upstream && { upstream }),
         });
     };

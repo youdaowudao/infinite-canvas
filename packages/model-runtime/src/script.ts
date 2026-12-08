@@ -5,6 +5,8 @@ import { DEFAULT_IMAGE_WAIT_MS, modelTimingMs } from "@infinite-canvas/shared/mo
 import type { ModelExecutionConfig } from "@infinite-canvas/shared/model-execution";
 import type { ModelCallUpstream } from "@infinite-canvas/shared/model-calls";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
+import { mediaDataUrlRanges } from "./image-data.js";
+import { useGoodAIImageScript } from "./call-scripts/usegoodai.js";
 
 type RequestOptions = { redactReferenceLinks?: boolean; timeout?: number; signal?: AbortSignal; onUpstream?: (entry: ModelCallUpstream) => void };
 
@@ -74,12 +76,27 @@ function kilobytes(bytes: number) {
 export function redactReferenceLinks(value: string) {
     return value.replace(/https?:\/\/[^\s"'<>]+/gi, "[参考素材链接]");
 }
-function traceValue(value: unknown, redact = false): unknown {
+/** 仅对记录副本处理，原回包和原始异常仍由调用方使用。 */
+export function redactMediaText(value: string) {
+    let result = "";
+    let cursor = 0;
+    for (const range of mediaDataUrlRanges(value)) {
+        const type = range.value.slice(5).split(/[;,]/, 1)[0] || "数据";
+        result += value.slice(cursor, range.start) + `[${type}，${kilobytes(range.value.length * 0.75)}]`;
+        cursor = range.end;
+    }
+    return result + value.slice(cursor);
+}
+
+export function traceValue(value: unknown, redact = false, imageField = false): unknown {
     if (typeof value === "string") {
         if (redact) value = redactReferenceLinks(value);
         const dataUrl = value.match(/^data:([^;,]*)[;,]/);
-        if (dataUrl) return `[${dataUrl[1] || "数据"}，${kilobytes(value.length * 0.75)}]`;
-        return value.length > 1000 && /^[A-Za-z0-9+/=_-]+$/.test(value) ? `[base64 数据，${kilobytes(value.length * 0.75)}]` : value;
+        if (dataUrl) return value.includes(",") ? redactMediaText(value) : `[${dataUrl[1] || "数据"}，${kilobytes(value.length * 0.75)}]`;
+        if ((imageField && /^[A-Za-z0-9+/=_%\s-]+$/.test(value)) || (value.length > 1000 && /^[A-Za-z0-9+/=_-]+$/.test(value))) {
+            return `[base64 数据，${kilobytes(value.length * 0.75)}]`;
+        }
+        return redactMediaText(value);
     }
     if (typeof Blob !== "undefined" && value instanceof Blob) return `[文件 ${value.type || "未知类型"}，${kilobytes(value.size)}]`;
     if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) return `[二进制数据，${kilobytes(value.byteLength)}]`;
@@ -93,8 +110,17 @@ function traceValue(value: unknown, redact = false): unknown {
         return fields;
     }
     if (Array.isArray(value)) return value.map((item) => traceValue(item, redact));
-    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, traceValue(item, redact)]));
+    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([name, item]) => [name,
+        traceValue(item, redact, name === "b64_json" || name === "image_base64" ||
+            (["data", "url", "image_url"].includes(name) && typeof item === "string" &&
+                /^(?:iVBORw0KGgo|\/9j\/|UklGR|R0lGOD)/.test(decodeMediaValue(item)))),
+    ]));
     return value;
+}
+
+function decodeMediaValue(value: string) {
+    try { return decodeURIComponent(value).replace(/\s/g, ""); }
+    catch { return value.replace(/\s/g, ""); }
 }
 
 function traceUrl(url: string) {
@@ -115,7 +141,7 @@ async function traceRequest(request: AxiosRequestConfig, onUpstream: RequestOpti
     } catch (error) {
         const failed = axios.isAxiosError(error) ? error.response : undefined;
         if (failed && onHttpError) await onHttpError(failed.request?.responseURL || axios.getUri(failed.config), failed.status, failed.config.headers, failed.data);
-        if (entry) onUpstream?.({ ...entry, status: failed?.status, response: traceValue(failed?.data, redact), error: redact ? redactReferenceLinks(error instanceof Error ? error.message : String(error)) : error instanceof Error ? error.message : String(error) });
+        if (entry) onUpstream?.({ ...entry, status: failed?.status, response: traceValue(failed?.data, redact), error: redactMediaText(redact ? redactReferenceLinks(error instanceof Error ? error.message : String(error)) : error instanceof Error ? error.message : String(error)) });
         throw error;
     }
     if (response.status >= 400 && onHttpError) await onHttpError(response.request?.responseURL || axios.getUri(response.config), response.status, response.config.headers, response.data);
@@ -273,6 +299,7 @@ export async function runScript<T = unknown>(args: ScriptArgs, host: ScriptHost)
                 const { lexer, walkTokens } = await import("marked");
                 const urls: string[] = [];
                 walkTokens(lexer(source), (token) => { if (token.type === "image") urls.push(token.href); });
+                if (args.script === useGoodAIImageScript.source) urls.push(...mediaDataUrlRanges(source).map((range) => range.value));
                 return urls;
             },
             markdownLinks: async (source: string) => {

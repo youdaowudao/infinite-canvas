@@ -7,7 +7,7 @@ import {
     useGoodAIAccountId, useGoodAIChannelId, type UseGoodAIPurpose,
 } from "@workbench/constant/usegoodai";
 import { detectUseGoodAIModel, normalizeUseGoodAIModel } from "@workbench/lib/model-utils";
-import { callScriptsReady } from "@workbench/stores/use-call-script-store";
+import { callScriptsReady, callScriptsLoaded, callScriptSource, useCallScriptStore } from "@workbench/stores/use-call-script-store";
 import { createModelChannel, decodeGroupModel, encodeGroupModel, getModelConfigIssue, showUseGoodAIChannels, useConfigStore } from "@workbench/stores/use-config-store";
 import { channels } from "./runtime";
 import { openUseGoodAIAccount, readUseGoodAIAccount, readUseGoodAILegacyTarget, updateLegacyUseGoodAIAccount, updateUseGoodAIAccount, type AccountGuard, type LegacyImportSnapshot, type UseGoodAIAccount } from "./usegoodai-storage";
@@ -104,6 +104,7 @@ export function cancelUseGoodAIModelRefresh() {
 
 /** 仅在 Web 启动完成后静默刷新已恢复的受管分组，不走重新接入流程。 */
 export async function refreshUseGoodAIModels() {
+    if (!callScriptsLoaded) return;
     const accountId = activeAccount;
     if (!accountId || catalogMaintenance.signal.aborted) return;
     const page = new AbortController();
@@ -133,14 +134,14 @@ export async function refreshUseGoodAIModels() {
                     const spec = videoModels.get(model.name);
                     return spec ? { ...existing, videoSpec: spec } : existing;
                 });
-                for (const name of names) models.push(detectUseGoodAIModel(name, videoModels));
+                for (const name of names) models.push(detectUseGoodAIModel(name, videoModels, [...useCallScriptStore.getState().scripts, ...useCallScriptStore.getState().pluginScripts]));
                 const original = JSON.stringify(group.models);
                 if (JSON.stringify(models) === original) continue;
                 const revision = visibilityRevision;
                 const saved = await updateUseGoodAIAccount(accountId, { signal, isCurrent }, (record) => {
                     const current = record.channels.find((item) => item.id === channel.id)?.groups[0];
                     if (!current || current.apiKey !== group.apiKey || record.invalidChannelIds?.includes(channel.id) ||
-                        JSON.stringify(current.models.map(normalizeUseGoodAIModel)) !== original) return;
+                        JSON.stringify(current.models.map((model) => normalizeUseGoodAIModel(model, [...useCallScriptStore.getState().scripts, ...useCallScriptStore.getState().pluginScripts]))) !== original) return;
                     return { ...record, channels: record.channels.map((item) => item.id === channel.id
                         ? { ...item, groups: [{ ...current, models }] } : item) };
                 });
@@ -274,7 +275,7 @@ export async function connectUseGoodAI(data: UseGoodAIConnect, guard: AccountGua
             if (data.purpose === "text" && !unique.includes(data.modelId)) return "NO_USABLE_MODELS";
             group.models = unique.map((name) => data.purpose === "text" && name === data.modelId
                 ? { name, capability: "text", scriptId: "openai-text" }
-                : detectUseGoodAIModel(name, videoModels));
+                : detectUseGoodAIModel(name, videoModels, [...useCallScriptStore.getState().scripts, ...useCallScriptStore.getState().pluginScripts]));
         } catch (error) {
             if (!active()) return "CANCELLED";
             if (error instanceof ModelExecutionError &&
@@ -286,6 +287,7 @@ export async function connectUseGoodAI(data: UseGoodAIConnect, guard: AccountGua
     };
     try {
         await callScriptsReady;
+        if (!callScriptsLoaded) return "NO_USABLE_MODELS";
         if (!active()) return "CANCELLED";
         const legacyTarget = legacy && legacy.accountId !== accountId ? await readUseGoodAILegacyTarget(accountId) : undefined;
         if (snapshot !== undefined) {
@@ -310,6 +312,10 @@ export async function connectUseGoodAI(data: UseGoodAIConnect, guard: AccountGua
             let conflict: UseGoodAIConnectionError = "CONNECTION_CHANGED";
             const update = (record: UseGoodAIAccount) => {
                 if (!legacy && connectionSnapshot(record, id, purpose) !== expected) return;
+                if (purpose === "text" && callScriptSource("openai-text") !== "builtin") {
+                    conflict = "NO_USABLE_MODELS";
+                    return;
+                }
                 const previousChannel = record.channels.find((item) => item.id === id);
                 const previous = previousChannel?.groups[0];
                 if (legacy && previousChannel && previous) {
@@ -328,7 +334,7 @@ export async function connectUseGoodAI(data: UseGoodAIConnect, guard: AccountGua
                 const merged = new Map(group.models.map((item) => [item.name, item]));
                 for (const item of previous?.models ?? []) {
                     if (item.name !== modelId && names.includes(item.name) && item.capability !== "video" && merged.get(item.name)?.capability !== "video" && (!purpose || purpose === "text" || item.capability === "text")) {
-                        merged.set(item.name, normalizeUseGoodAIModel(item));
+                        merged.set(item.name, normalizeUseGoodAIModel(item, [...useCallScriptStore.getState().scripts, ...useCallScriptStore.getState().pluginScripts]));
                     }
                 }
                 group.models = [...merged.values()];

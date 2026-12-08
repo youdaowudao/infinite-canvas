@@ -14,10 +14,10 @@ import { toast } from "sonner";
 import { ModelIcon } from "@workbench/components/model-icon";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { network } from "@workbench/services/network/runtime";
-import { defaultCallScriptId, detectChannelModel, detectUseGoodAIModel, normalizeUseGoodAIModel } from "@workbench/lib/model-utils";
+import { defaultCallScriptId, defaultUseGoodAIScriptId, detectChannelModel, detectUseGoodAIModel, normalizeUseGoodAIModel, refreshUseGoodAIVideoModel } from "@workbench/lib/model-utils";
 import { channels } from "@workbench/services/channels/runtime";
 import { channelWrites, createModelGroup, useConfigStore } from "@workbench/stores/use-config-store";
-import { listCallScripts, useCallScriptStore } from "@workbench/stores/use-call-script-store";
+import { callScriptsLoaded, listCallScripts, useCallScriptStore } from "@workbench/stores/use-call-script-store";
 import { modelCapabilities } from "@infinite-canvas/shared/models";
 import { ModelCallSelectModal } from "./model-call-select-modal";
 import { ModelSelectModal, type FetchedModelList } from "./model-select-modal";
@@ -87,17 +87,12 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel }: {
         const active = current.groups.find((item) => item.id === groupId);
         if (!active) return;
         const refreshed = active.models.map((original) => {
-            const model = network.kind === "browser" && catalogNames?.includes(original.name) ? normalizeUseGoodAIModel(original) : original;
+            const model = network.kind === "browser" && callScriptsLoaded && catalogNames?.includes(original.name) ? normalizeUseGoodAIModel(original, [...savedScripts, ...pluginScripts]) : original;
             if (!videoModels) return model;
-            const { videoSpec: _previous, ...existing } = model;
-            const spec = videoModels.get(model.name);
-            if (!spec) return existing;
-            const detected = detectUseGoodAIModel(model.name, videoModels);
-            return model.scriptId === defaultCallScriptId(model.name, model.capability) || model.scriptId === "usegoodai-video"
-                ? { ...existing, ...detected } : { ...existing, videoSpec: spec };
+            return refreshUseGoodAIVideoModel(model, videoModels, callScriptsLoaded ? [...savedScripts, ...pluginScripts] : null);
         });
         const next = [...refreshed, ...names.filter((name) => !active.models.some((model) => model.name === name))
-            .map((name) => network.kind === "browser" ? detectUseGoodAIModel(name, videoModels) : detectChannelModel(name))];
+            .map((name) => network.kind === "browser" ? detectUseGoodAIModel(name, videoModels, [...savedScripts, ...pluginScripts]) : detectChannelModel(name))];
         if (JSON.stringify(next) !== JSON.stringify(active.models)) onChange({ ...current, groups: current.groups.map((item) => item.id === groupId ? { ...item, models: next } : item) });
         setSearch("");
     };
@@ -118,7 +113,7 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel }: {
         try {
             await channelWrites.flush();
             let videoModels: ReadonlyMap<string, VideoRelaySpec> | undefined;
-            const models = [...new Set(await channels.listModels(channel, group!, listFormat, controller.signal, (names) => { videoModels = names; }))];
+            const models = [...new Set(await channels.listModels(channel, group!, network.kind === "browser" ? "openai" : listFormat, controller.signal, (names) => { videoModels = names; }))];
             if (controller.signal.aborted) return;
             if (!models.length) {
                 toast.info("未获取到可用模型", workbenchMessageOptions.info);
@@ -151,7 +146,7 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel }: {
             <SelectTrigger aria-label="列表格式" className={`${styles.channelSelect} w-40 flex-none!`}><SelectValue /></SelectTrigger>
             <SelectContent>
                 <SelectItem value="openai">/v1/models</SelectItem>
-                <SelectItem value="gemini">/v1beta/models</SelectItem>
+                {network.kind !== "browser" && <SelectItem value="gemini">/v1beta/models</SelectItem>}
             </SelectContent>
         </Select>
     </div>;
@@ -221,7 +216,7 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel }: {
                                                 <span className="min-w-0 flex-1 truncate text-left text-xs">{script?.name ?? "选择调用方式"}</span>
                                                 <ChevronRight aria-hidden="true" className="size-3.5 shrink-0" />
                                             </SettingsButton>
-                                            <ChannelSegments label={`${model.name} 的用途`} options={modelCapabilities} labels={modelCapabilityLabels} value={model.capability} onChange={(capability) => updateModel({ ...model, capability, scriptId: defaultCallScriptId(model.name, capability) })} />
+                                            <ChannelSegments label={`${model.name} 的用途`} options={modelCapabilities} labels={modelCapabilityLabels} value={model.capability} onChange={(capability) => updateModel({ ...model, capability, scriptId: network.kind === "browser" ? defaultUseGoodAIScriptId(model.name, capability, [...savedScripts, ...pluginScripts]) : defaultCallScriptId(model.name, capability) })} />
                                             <ChannelRemoveConfirmation question={`移除模型「${model.name}」？`} action="移除" fallbackFocus={searchInput} onConfirm={() => removeModels(new Set([model.name]))}>
                                                 <SettingsButton type="button" variant="ghost" size="xs" className={styles.channelDelete} aria-label={`移除模型 ${model.name}`}><Trash2 aria-hidden className="size-3.5" />移除</SettingsButton>
                                             </ChannelRemoveConfirmation>

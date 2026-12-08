@@ -14,7 +14,7 @@ import type { UseGoodAIAccount } from "@workbench/services/channels/usegoodai-st
 import { defaultCallScriptId, normalizeUseGoodAIModel } from "@workbench/lib/model-utils";
 import { defaultGenerationOptions, normalizeGenerationOptions, type GenerationOptions } from "@workbench/lib/generation-options";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
-import { listCallScripts } from "./use-call-script-store";
+import { callScriptsReady, callScriptsLoaded, listCallScripts, useCallScriptStore } from "./use-call-script-store";
 import type { ModelChannel, ModelGroup, ChannelModel } from "@infinite-canvas/shared/channels";
 import type { CallScript, ModelCapability } from "@infinite-canvas/shared/models";
 import type { AgentModelSettings, ModelCall, ReasoningEffort } from "@infinite-canvas/shared/model-execution";
@@ -251,14 +251,17 @@ export function createModelGroup({ id = nanoid(), name = "新分组", apiKey = "
     return { id, name, apiKey, hasApiKey, models: normalizeChannelModels(models) };
 }
 
-export function createModelChannel({ id = nanoid(), name = "新渠道", baseUrl = "", groups = [] }: Partial<ModelChannel> = {}): ModelChannel {
+export function createModelChannel({ id = nanoid(), name = "新渠道", baseUrl = "", groups = [] }: Partial<ModelChannel> = {}, customScripts: CallScript[] | null = callScriptsLoaded ? [...useCallScriptStore.getState().scripts, ...useCallScriptStore.getState().pluginScripts] : null): ModelChannel {
     if (network?.kind !== "browser") return { id, name, baseUrl, groups: groups.map(createModelGroup) };
     const keepKeys = isUseGoodAIModelUrl(baseUrl);
     return {
         id,
         name,
         baseUrl: USEGOODAI_API_URL,
-        groups: groups.map((group) => createModelGroup(keepKeys ? group : { ...group, apiKey: "", hasApiKey: false })),
+        groups: groups.map((group) => {
+            const next = customScripts ? { ...group, models: group.models?.map((model) => normalizeUseGoodAIModel(model, customScripts)) } : group;
+            return createModelGroup(keepKeys ? next : { ...next, apiKey: "", hasApiKey: false });
+        }),
     };
 }
 
@@ -339,10 +342,10 @@ export const channelWrites = createSettingsWriter(async (value: ModelChannel[]) 
 });
 
 export async function loadChannelConfig() {
-    const saved = await channels.load();
+    const [saved, scriptsReady] = await Promise.all([channels.load(), network.kind === "browser" ? callScriptsReady.then(() => true, () => false) : true]);
     const initial = network.kind === "browser"
-        ? (saved ?? []).filter((channel) => !isUseGoodAIManagedId(channel.id)).map(createModelChannel)
-        : (saved ?? defaultConfig.channels).map(createModelChannel);
+        ? (saved ?? []).filter((channel) => !isUseGoodAIManagedId(channel.id)).map((channel) => createModelChannel(channel, scriptsReady ? undefined : null))
+        : (saved ?? defaultConfig.channels).map((channel) => createModelChannel(channel));
     if (saved === null) await channels.save(initial);
     const state = useConfigStore.getState();
     if (network.kind === "browser" && !state.legacyTextPreferenceMigrated) {
@@ -392,7 +395,7 @@ async function importChannelFromUrl() {
     useConfigStore.setState({ isConfigOpen: true, configSelection: { tab: "builtin:channels", channelId: channel.id, groupId: group.id }, autoFetchGroupId: apiKey ? group.id : null });
 }
 
-export function updateChannels(value: ModelChannel[], { waitForSave = false } = {}) {
+export function updateChannels(value: ModelChannel[], { waitForSave = false, customScripts }: { waitForSave?: boolean; customScripts?: CallScript[] } = {}) {
     const includeManaged = (items: ModelChannel[], current: ModelChannel[]) => network.kind === "browser"
         ? [...items, ...current.filter((item) => isUseGoodAIManagedId(item.id))]
         : items;
@@ -400,7 +403,7 @@ export function updateChannels(value: ModelChannel[], { waitForSave = false } = 
         ? value.filter((item) => !isUseGoodAIManagedId(item.id)).map((channel) => ({
                 ...channel, groups: channel.groups.filter((group) => !isUseGoodAIManagedId(group.id)),
             }))
-        : value).map(createModelChannel);
+        : value).map((channel) => createModelChannel(channel, customScripts));
     if (waitForSave) {
         return channelWrites.save(normalized).then(() => {
             useConfigStore.setState((state) => ({ config: withChannels(state.config, includeManaged(normalized, state.config.channels)) }));
@@ -418,7 +421,7 @@ export function showUseGoodAIChannels(account?: UseGoodAIAccount, { allowAutomat
         const textModel = state.textModelPreferenceRevision === activeTextPreferenceRevision ? state.textModelPreference : "";
         const config = { ...state.config, textModel };
         const managed = (account?.channels ?? []).filter((channel) => !account?.invalidChannelIds?.includes(channel.id)).map((channel) => ({
-            ...channel, groups: channel.groups.map((group) => ({ ...group, models: group.models.map(normalizeUseGoodAIModel) })),
+            ...channel, groups: channel.groups.map((group) => ({ ...group, models: callScriptsLoaded ? group.models.map((model) => normalizeUseGoodAIModel(model, [...useCallScriptStore.getState().scripts, ...useCallScriptStore.getState().pluginScripts])) : group.models })),
         }));
         for (const key of ["imageModel", "videoModel", "textModel", "audioModel"] as const) {
             const value = decodeGroupModel(config[key]);
