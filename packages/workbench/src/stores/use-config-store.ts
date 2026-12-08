@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { createSettingsWriter } from "@workbench/utils/settings-writer";
 import { channels } from "@workbench/services/channels/runtime";
 import { network } from "@workbench/services/network/runtime";
+import { copyUseGoodAIVideoSpecs } from "@workbench/services/api/usegoodai-video-references";
 import { isUseGoodAIManagedId, isUseGoodAIModelUrl, USEGOODAI_API_URL, USEGOODAI_DEFAULT_IMAGE_MODEL } from "@workbench/constant/usegoodai";
 import type { UseGoodAIAccount } from "@workbench/services/channels/usegoodai-storage";
 import { defaultCallScriptId, normalizeUseGoodAIModel } from "@workbench/lib/model-utils";
@@ -472,6 +473,14 @@ export function showUseGoodAIChannels(account?: UseGoodAIAccount, { allowAutomat
 }
 
 function withChannels(config: AiConfig, channels: ModelChannel[], catalogOnlyIds = useConfigStore.getState().catalogOnlyChannelIds ?? []): AiConfig {
+    if (network?.kind === "browser") for (const channel of channels) {
+        const previous = config.channels.find((item) => item.id === channel.id && item.baseUrl === channel.baseUrl);
+        if (!previous) continue;
+        for (const group of channel.groups) {
+            const old = previous.groups.find((item) => item.id === group.id && item.apiKey === group.apiKey);
+            if (old) copyUseGoodAIVideoSpecs(old.models, group.models);
+        }
+    }
     const next: AiConfig = {
         ...config,
         baseUrl: network?.kind === "browser" ? USEGOODAI_API_URL : config.baseUrl,

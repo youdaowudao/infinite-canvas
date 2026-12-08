@@ -10,7 +10,7 @@ import { defaultCallScriptId, detectUseGoodAIModel, normalizeUseGoodAIModel, use
 import { callScriptsReady, callScriptsLoaded, callScriptSource, listCallScripts, useCallScriptStore } from "@workbench/stores/use-call-script-store";
 import { createModelChannel, decodeGroupModel, encodeGroupModel, getModelConfigIssue, showUseGoodAIChannels, useConfigStore } from "@workbench/stores/use-config-store";
 import { channels } from "./runtime";
-import { beginUseGoodAIVideoSpecRead, cacheUseGoodAIVideoSpecs, copyUseGoodAIVideoSpecs, isUseGoodAIVideoSpecReadCurrent } from "../api/usegoodai-video-references";
+import { beginUseGoodAIVideoSpecRead, cacheUseGoodAIVideoSpecs, isUseGoodAIVideoSpecReadCurrent } from "../api/usegoodai-video-references";
 import { openUseGoodAIAccount, readUseGoodAIAccount, readUseGoodAILegacyTarget, updateLegacyUseGoodAIAccount, updateUseGoodAIAccount, type AccountGuard, type LegacyImportSnapshot, type UseGoodAIAccount } from "./usegoodai-storage";
 
 const connectionLock = "infinite-canvas:usegoodai-connection";
@@ -156,14 +156,8 @@ export async function refreshUseGoodAIModels() {
                     changes?.postMessage(null);
                     // 已提交的事务即使遇到用户开始连接，也要发布当前账号的最新状态。
                     if (accountCurrent()) {
-                        const previousChannels = useConfigStore.getState().config.channels;
                         if (revision === visibilityRevision) setVisible(saved);
                         else await reloadManagedChannels(accountCurrent);
-                        for (const previousChannel of previousChannels) {
-                            const previousGroup = previousChannel.groups[0];
-                            const currentGroup = useConfigStore.getState().config.channels.find((item) => item.id === previousChannel.id)?.groups[0];
-                            if (previousGroup && currentGroup?.apiKey === previousGroup.apiKey) copyUseGoodAIVideoSpecs(previousGroup.models, currentGroup.models);
-                        }
                     }
                 }
             } catch {

@@ -14,7 +14,7 @@ import { toast } from "sonner";
 import { ModelIcon } from "@workbench/components/model-icon";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { network } from "@workbench/services/network/runtime";
-import { beginUseGoodAIVideoSpecRead, cacheUseGoodAIVideoSpecs, copyUseGoodAIVideoSpecs, isUseGoodAIVideoSpecReadCurrent } from "@workbench/services/api/usegoodai-video-references";
+import { beginUseGoodAIVideoSpecRead, cacheUseGoodAIVideoSpecs, isUseGoodAIVideoSpecReadCurrent } from "@workbench/services/api/usegoodai-video-references";
 import { defaultCallScriptId, defaultUseGoodAIScriptId, detectChannelModel, detectUseGoodAIModel, normalizeUseGoodAIModel, refreshUseGoodAIVideoModel } from "@workbench/lib/model-utils";
 import { channels } from "@workbench/services/channels/runtime";
 import { channelWrites, createModelGroup, useConfigStore } from "@workbench/stores/use-config-store";
@@ -99,10 +99,6 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel }: {
         const next = [...refreshed, ...names.filter((name) => !active.models.some((model) => model.name === name))
             .map((name) => network.kind === "browser" ? detectUseGoodAIModel(name, videoModels, [...savedScripts, ...pluginScripts]) : detectChannelModel(name))];
         if (JSON.stringify(next) !== JSON.stringify(active.models)) onChange({ ...current, groups: current.groups.map((item) => item.id === groupId ? { ...item, models: next } : item) });
-        if (network.kind === "browser" && videoModels) {
-            const saved = useConfigStore.getState().config.channels.find((item) => item.id === channel.id)?.groups.find((item) => item.id === groupId);
-            if (saved) copyUseGoodAIVideoSpecs(active.models, saved.models);
-        }
         setSearch("");
     };
     const addManual = () => {

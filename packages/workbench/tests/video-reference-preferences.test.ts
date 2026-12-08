@@ -42,7 +42,7 @@ Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
     setItem: (key: string, value: string) => { if (storageFails) throw new Error("quota"); preferenceStorage.set(key, value); },
     removeItem: (key: string) => preferenceStorage.delete(key),
 } });
-const { defaultConfig, useConfigStore, saveVideoReferenceMode, validVideoReferenceModes, resolveModelRequestConfig } = await import("../src/stores/use-config-store");
+const { defaultConfig, useConfigStore, saveVideoReferenceMode, validVideoReferenceModes, resolveModelRequestConfig, updateChannels } = await import("../src/stores/use-config-store");
 const { callScriptsReady, useCallScriptStore } = await import("../src/stores/use-call-script-store");
 const { prepareVideoGeneration, createVideoGenerationTask } = await import("../src/services/api/video");
 const { videoReferencePreference, readUseGoodAIVideoSpec, cachedUseGoodAIVideoSpec, cacheUseGoodAIVideoSpecs, beginUseGoodAIVideoSpecRead, copyUseGoodAIVideoSpecs, isUseGoodAIVideoSpecReadCurrent } = await import("../src/services/api/usegoodai-video-references");
@@ -446,4 +446,20 @@ test("后台发布模型对象后，较新懒读回执仍更新当前对象并�
     respond(new Map([[oldModel.name, forbidden]]));
     await assert.rejects(preparing, { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
     assert.equal(cachedUseGoodAIVideoSpec(published), forbidden);
+});
+
+test("实际渠道改名重建模型时保留新目录版本，晚到旧回执不能覆盖", async () => {
+    const value = config("usegoodai-video", false);
+    value.channels[0].baseUrl = "https://api.usegoodai.com";
+    const oldVersion = beginUseGoodAIVideoSpecRead();
+    const model = value.channels[0].groups[0].models[0];
+    const forbidden = { ...spec, combinations: [{ ...spec.combinations[0], references: { ...spec.combinations[0].references, allow_image_base64: false } }] };
+    cacheUseGoodAIVideoSpecs([model], new Map([[model.name, forbidden]]));
+    await updateChannels([{ ...value.channels[0], name: "renamed" }]);
+    const next = useConfigStore.getState().config.channels[0].groups[0].models[0];
+    assert.notEqual(next, model);
+    assert.equal(cachedUseGoodAIVideoSpec(next), forbidden);
+    assert.equal(isUseGoodAIVideoSpecReadCurrent([next], oldVersion), false);
+    cacheUseGoodAIVideoSpecs([next], new Map([[next.name, spec]]), oldVersion);
+    assert.equal(cachedUseGoodAIVideoSpec(next), forbidden);
 });
