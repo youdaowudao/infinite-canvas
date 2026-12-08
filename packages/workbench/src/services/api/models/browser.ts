@@ -1,10 +1,12 @@
 import { isUseGoodAIManagedId, USEGOODAI_API_URL, useGoodAIModelRequestUrl } from "@workbench/constant/usegoodai";
+import axios from "axios";
+import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
 import { blobSha256 } from "@infinite-canvas/shared/utils/sha256";
 import { findModelGroup, useConfigStore } from "@workbench/stores/use-config-store";
 import { isPublicMediaUrl } from "@infinite-canvas/model-runtime/object-storage";
 import { executeModel, toModelError } from "@infinite-canvas/model-runtime/execute";
 import type { ModelCall } from "@infinite-canvas/shared/model-execution";
-import { useCallScriptStore } from "@workbench/stores/use-call-script-store";
+import { callScriptSource, useCallScriptStore } from "@workbench/stores/use-call-script-store";
 import { createBrowserScriptHost, observeUseGoodAIKeyError } from "../model-plugin";
 import type { ModelAdapter, ModelRequestOptions } from "./types";
 import { observeModels } from "./observe";
@@ -61,6 +63,73 @@ async function browserRun(call: ModelCall, options?: ModelRequestOptions) {
     return { call: fixedCall, config: fixedCall, scripts: useCallScriptStore.getState(), signal, onUpstream: options?.onUpstream };
 }
 
+/** 只给原任务的主站成片地址附带 Key，公开外站链接仍走原读取路径。 */
+export function grokContentUrl(value: string, taskId: string) {
+    let url: URL;
+    try { url = new URL(value, USEGOODAI_API_URL); }
+    catch { throw new ModelExecutionError("MODEL_RESULT_MISSING"); }
+    if (url.username || url.password) throw new ModelExecutionError("MODEL_RESULT_MISSING");
+    if (/^https?:\/\//i.test(value) && url.origin !== USEGOODAI_API_URL) return;
+    const rawPath = /^(?:https?:\/\/[^/?#]+)?(\/v1\/videos\/[^/?#]+\/content)$/.exec(value)?.[1];
+    const path = /^\/v1\/videos\/([^/]+)\/content$/.exec(url.pathname);
+    let id: string | undefined;
+    try { id = path && decodeURIComponent(path[1]) || undefined; } catch { /* 非法编码不是本任务地址。 */ }
+    if (!value.startsWith("/") && !/^https?:\/\//i.test(value) || value.startsWith("//") ||
+        url.origin !== USEGOODAI_API_URL || rawPath !== url.pathname || url.search || url.hash || id !== taskId) {
+        throw new ModelExecutionError("MODEL_RESULT_MISSING");
+    }
+    return `${USEGOODAI_API_URL}/v1/videos/${encodeURIComponent(taskId)}/content`;
+}
+
+async function downloadGrokVideo(call: ModelCall, url: string, options: ModelRequestOptions | undefined, checkCurrent: () => void) {
+    const headers = { Authorization: `Bearer ${call.apiKey}` };
+    let status: number | undefined;
+    checkCurrent();
+    try {
+        const response = await fetch(url, { headers, redirect: "error", signal: options?.signal });
+        status = response.status;
+        if (!response.ok) {
+            const text = await response.text();
+            let data: unknown = text;
+            try { data = JSON.parse(text); } catch { /* 保留上游纯文本说明。 */ }
+            await observeUseGoodAIKeyError(call, url, status, headers, data, options?.signal);
+            throw new axios.AxiosError(`Request failed with status code ${status}`, undefined, undefined, undefined, {
+                status, statusText: response.statusText, data,
+                headers: Object.fromEntries(response.headers), config: { headers: new axios.AxiosHeaders() },
+            });
+        }
+        const blob = await response.blob();
+        checkCurrent();
+        let preview = "";
+        let plainText = false;
+        const previewBytes = await blob.slice(0, 512).arrayBuffer();
+        try {
+            preview = new TextDecoder("utf-8", { fatal: true }).decode(previewBytes, { stream: blob.size > 512 });
+            plainText = !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(preview);
+        } catch {
+            // 非 UTF-8 的二进制文件继续走媒体判断。
+        }
+        checkCurrent();
+        let json = false;
+        if (/^\s*(?:[\[{"]|null\s*$|true\s*$|false\s*$|-?\d)/.test(preview)) {
+            const text = await blob.text();
+            try { JSON.parse(text); json = true; } catch { /* 非 JSON 二进制继续原媒体流程。 */ }
+        }
+        checkCurrent();
+        if (!blob.size || plainText || json || /^(?:text\/|application\/(?:json|xml|[^;]+\+json|[^;]+\+xml))/i.test(blob.type) ||
+            /^\s*(?:<!doctype html|<html[\s>]|<\?xml|<error(?:response)?[\s>])/i.test(preview)) {
+            throw new ModelExecutionError("MODEL_RESULT_MISSING");
+        }
+        options?.onUpstream?.({ method: "GET", url, status, response: { type: blob.type, bytes: blob.size } });
+        return blob;
+    } catch (error) {
+        options?.onUpstream?.({ method: "GET", url, status, error: "成片读取失败" });
+        options?.signal?.throwIfAborted();
+        if (error instanceof TypeError) throw toModelError(axios.AxiosError.from(error, "ERR_NETWORK"));
+        throw toModelError(error);
+    }
+}
+
 export function createBrowserModels(): ModelAdapter {
     return observeModels({
         async fetchText(config, _protocol, url, init) {
@@ -103,7 +172,7 @@ export function createBrowserModels(): ModelAdapter {
             const temporaryUrls = new Map<string, Blob>();
             let requestStarted = false;
             let runSignal: AbortSignal | undefined;
-            const mainRelay = call.scriptId === "usegoodai-video";
+            const mainRelay = call.scriptId === "usegoodai-video" && callScriptSource(call.scriptId) === "builtin";
             try {
                 const run = await browserRun(call, options);
                 runSignal = run.signal;
@@ -196,8 +265,26 @@ export function createBrowserModels(): ModelAdapter {
             }
         },
         async queryVideoTask({ call, taskId }, options) {
+            const original = findModelGroup(useConfigStore.getState().config.channels, call.groupId);
+            const baseUrl = original?.channel.baseUrl;
             const run = await browserRun(call, options);
             const state = await executeModel({ ...run, action: "video-query", taskId }, createBrowserScriptHost(run.signal, run.config));
+            if (["grok-video-generations", "grok2api-video"].includes(call.scriptId) &&
+                builtinCallScripts.some((script) => script.id === call.scriptId && script.source === call.script) && state.status === "completed" && !state.result.blob && state.result.url) {
+                const url = grokContentUrl(state.result.url, taskId);
+                if (url) {
+                    const checkCurrent = () => {
+                        run.signal?.throwIfAborted();
+                        const current = findModelGroup(useConfigStore.getState().config.channels, call.groupId);
+                        if (!original || !current || current.channel.baseUrl !== baseUrl || current.group.apiKey !== call.apiKey ||
+                            !current.group.models.some((model) => model.name === call.model)) {
+                            throw new ModelExecutionError("MODEL_VIDEO_CONNECTION_CHANGED");
+                        }
+                    };
+                    const blob = await downloadGrokVideo(run.call, url, { ...options, signal: run.signal }, checkCurrent);
+                    return { status: "completed", result: { blob, mimeType: blob.type } };
+                }
+            }
             return state.status === "failed" ? { status: "failed", error: state.message ?? modelErrorMessages.MODEL_TASK_FAILED } : state;
         },
     });
