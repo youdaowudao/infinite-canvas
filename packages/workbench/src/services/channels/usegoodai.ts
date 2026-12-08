@@ -274,9 +274,11 @@ export async function connectUseGoodAI(data: UseGoodAIConnect, guard: AccountGua
     const channel = createModelChannel({ id, name: groupName, baseUrl: USEGOODAI_API_URL, groups: [{ id, name: groupName, apiKey, models: [] }] });
     const group = channel.groups[0];
     let names: string[] = [];
+    let videoModels: ReadonlyMap<string, VideoRelaySpec> | undefined;
+    let catalogVersion = 0;
     const validate = async (): Promise<UseGoodAIConnectionError | undefined> => {
         try {
-            let videoModels: ReadonlyMap<string, VideoRelaySpec> | undefined;
+            catalogVersion = beginUseGoodAIVideoSpecRead();
             names = await channels.listModels(channel, group, "openai", guard.signal, (models) => { videoModels = models; });
             const unique = [...new Set(names.filter((name) => typeof name === "string" && name.trim()))];
             if (data.purpose === "text" && !unique.includes(data.modelId)) return "NO_USABLE_MODELS";
@@ -321,6 +323,8 @@ export async function connectUseGoodAI(data: UseGoodAIConnect, guard: AccountGua
             let conflict: UseGoodAIConnectionError = "CONNECTION_CHANGED";
             const update = (record: UseGoodAIAccount) => {
                 if (!legacy && connectionSnapshot(record, id, purpose) !== expected) return;
+                const live = useConfigStore.getState().config.channels.find((item) => item.id === id)?.groups[0];
+                if (live?.apiKey === apiKey && !isUseGoodAIVideoSpecReadCurrent(live.models, catalogVersion)) return;
                 if (purpose === "text" && callScriptSource("openai-text") !== "builtin") {
                     conflict = "NO_USABLE_MODELS";
                     return;
@@ -402,6 +406,12 @@ export async function connectUseGoodAI(data: UseGoodAIConnect, guard: AccountGua
                 await updateUseGoodAIAccount(accountId, authority, update);
             if (!saved) return conflict;
             if (active()) {
+                if (videoModels) {
+                    const live = useConfigStore.getState().config.channels.find((item) => item.id === id)?.groups[0];
+                    if (live?.apiKey === apiKey) cacheUseGoodAIVideoSpecs(live.models, videoModels, catalogVersion);
+                    const published = saved.channels.find((item) => item.id === id)?.groups[0];
+                    if (published) cacheUseGoodAIVideoSpecs(published.models, videoModels, catalogVersion);
+                }
                 if (legacy) legacyHost = true;
                 changeActiveAccount(accountId);
                 setVisible(saved);
