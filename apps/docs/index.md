@@ -22,6 +22,7 @@
 - [调用脚本开发](/docs/development/call-scripts)
 - [脚本包与分享](/docs/development/call-script-packages)
 - [内置调用方式](/docs/development/builtin-call-scripts)
+- [主站模型协议修复方案](/docs/development/usegoodai-model-protocols)
 - [插件开发](/docs/development/plugin-development)
 - [画布数据结构](/docs/development/canvas-data-structure)
 
