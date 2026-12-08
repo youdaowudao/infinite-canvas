@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { ArchivePublishError, importProjectArchive } from "@workbench/lib/canvas/work-archive";
 import { CanvasDeleteProjectsDialog } from "@workbench/components/canvas/canvas-delete-projects-dialog";
 import { CanvasProjectCard } from "@workbench/components/canvas/canvas-project-card";
-import { useCanvasStore } from "@workbench/stores/canvas/use-canvas-store";
+import { useCanvasStore, type CanvasProject } from "@workbench/stores/canvas/use-canvas-store";
 import { useCanvasUiStore } from "@workbench/stores/canvas/use-canvas-ui-store";
 import { useProjectExport } from "@workbench/hooks/use-project-export";
 import { useCanvasProjectActions } from "@workbench/hooks/use-canvas-project-actions";
@@ -16,7 +16,8 @@ import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import "./canvas-library.css";
 
 export default function CanvasPage() {
-    const exportProjects = useProjectExport();
+    const { exportProjects, dialog: exportDialog } = useProjectExport();
+    const exportProject = useCallback((project: CanvasProject) => exportProjects([project], project.title || "无限画布"), [exportProjects]);
 
     const navigate = useNavigate();
     const [searchParams] = useSearchParams();
@@ -41,8 +42,11 @@ export default function CanvasPage() {
     const importCanvas = async (file?: File) => {
         if (!file || !scope || scope.signal.aborted) return;
         try {
-            const ids = await importProjectArchive(file, scope.signal);
-            if (!scope.signal.aborted) toast.success(`已导入 ${ids.length} 个画布`, workbenchMessageOptions.success);
+            const { ids, incomplete } = await importProjectArchive(file, scope.signal);
+            if (!scope.signal.aborted) {
+                if (incomplete.length) toast.warning(`已导入 ${ids.length} 个画布。${incomplete.join("、")} 中有旧内容未完整恢复。`, workbenchMessageOptions.error);
+                else toast.success(`已导入 ${ids.length} 个画布`, workbenchMessageOptions.success);
+            }
         } catch (error) {
             if (!scope.signal.aborted) toast.error(error instanceof ArchivePublishError ? error.message : "导入失败，请选择包含完整文件的画布作品包。", workbenchMessageOptions.error);
         } finally {
@@ -104,7 +108,7 @@ export default function CanvasPage() {
                 ) : projects.length ? (
                     <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
                         {projects.map((project) => (
-                            <CanvasProjectCard key={project.id} project={project} />
+                            <CanvasProjectCard key={project.id} project={project} onExport={exportProject} />
                         ))}
                     </div>
                 ) : (
@@ -120,6 +124,7 @@ export default function CanvasPage() {
 
             <input ref={inputRef} type="file" accept="application/zip,.zip" className="hidden" onChange={(event) => void importCanvas(event.target.files?.[0])} />
             <CanvasDeleteProjectsDialog />
+            {exportDialog}
         </main>
     );
 }

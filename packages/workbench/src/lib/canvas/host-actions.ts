@@ -28,7 +28,6 @@ export type HostActionMap = {
     canvasPasteFromClipboard: [{ position: Position }, CanvasSnapshot];
     canvasCopyNodes: [{ nodeIds: string[] }, CanvasClipboardFragment];
     canvasPasteNodes: [{ fragment: CanvasClipboardFragment; position: Position }, CanvasSnapshot];
-    canvasExportProject: [void, void];
     canvasExportNodes: [{ nodeIds: string[] }, void];
     canvasOpenMediaPicker: [Media, void];
     canvasOpenShortcuts: [void, void];

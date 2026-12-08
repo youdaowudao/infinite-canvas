@@ -3,7 +3,7 @@ import { applyAssetEdits, assetLibraryKey } from "@infinite-canvas/shared/sync-r
 import { StorageError } from "@infinite-canvas/shared/storage-data";
 import { browserStorageTransaction, openDatabase, readIDBRequest } from "@workbench/utils/indexed-db";
 import { browserStores as stores } from "./browser-stores";
-import { restoreLegacyAsset, restoreLegacyLog, restoreLegacyProject, type RestoreMedia } from "./legacy-canvas-records";
+import { legacyReferenceKind, restoreLegacyAsset, restoreLegacyLog, restoreLegacyProject, type MediaKind, type RestoreMedia } from "./legacy-canvas-records";
 
 const legacyDatabase = "infinite-canvas";
 const projectKey = "infinite-canvas:canvas_store";
@@ -40,7 +40,7 @@ function readResult(key: IDBValidKey): Promise<Result | undefined> {
 async function writeItem(
     key: IDBValidKey,
     targets: string[],
-    convert: (restore: RestoreMedia) => Promise<Batch>,
+    convert: (restore: RestoreMedia, lookupKind: (key: string) => Promise<MediaKind | undefined>) => Promise<Batch>,
     db: IDBDatabase | null,
 ) {
     const previous = await readResult(key);
@@ -48,6 +48,26 @@ async function writeItem(
     let incomplete = false;
     const images = new Map<string, Blob>();
     const media = new Map<string, Blob>();
+    const references = new Map<string, Promise<{ kind?: MediaKind; blob: Blob } | undefined>>();
+    function legacyReference(key: string, missingStore?: string) {
+        let read = references.get(key);
+        if (!read) {
+            read = (async () => {
+                let untyped: { blob: Blob } | undefined;
+                for (const store of [stores.media, stores.images]) {
+                    if (store === missingStore) continue;
+                    const blob: unknown = await legacyValue(db, store, key);
+                    if (!(blob instanceof Blob) || !blob.size) continue;
+                    const kind = store === stores.images ? "image" : legacyReferenceKind(key, blob.type);
+                    if (kind) return { kind, blob };
+                    untyped ??= { blob };
+                }
+                return untyped;
+            })();
+            references.set(key, read);
+        }
+        return read;
+    }
     const restore: RestoreMedia = async (kind, { storageKey, url, dataUrl, content }) => {
         const image = kind === "image";
         const files = image ? images : media;
@@ -58,7 +78,13 @@ async function writeItem(
         if (typeof storageKey === "string" && storageKey) {
             const key = prefix + "key:" + storageKey;
             if (files.has(key)) return { storageKey: key };
-            const blob: unknown = await legacyValue(db, store, storageKey);
+            const identified = await references.get(storageKey);
+            let blob: unknown = identified && (identified.kind === undefined || identified.kind === kind) ? identified.blob : await legacyValue(db, store, storageKey);
+            if (!(blob instanceof Blob) || !blob.size) {
+                const fallback = await legacyReference(storageKey, store);
+                // 节点或关联引用已提供类型时，旧原件可以没有可信的 MIME。
+                if (fallback && (fallback.kind === undefined || fallback.kind === kind)) blob = fallback.blob;
+            }
             if (blob instanceof Blob && blob.size) {
                 files.set(key, blob);
                 return { storageKey: key };
@@ -82,7 +108,7 @@ async function writeItem(
 
     let batch: Awaited<ReturnType<typeof convert>> | undefined;
     try {
-        batch = await convert(restore);
+        batch = await convert(restore, async (key) => (await legacyReference(key))?.kind);
     } catch (error) {
         if (!(error instanceof z.ZodError)) throw error;
         incomplete = true;
@@ -134,8 +160,8 @@ async function migrate(onStart: () => void): Promise<Result> {
         const marker = (kind: string, key: unknown) => migrationKey + ":" + JSON.stringify([kind, key]);
         for (const [index, item] of projects.items.entries()) {
             const key = typeof item === "object" && item !== null && "id" in item && typeof item.id === "string" ? item.id : index;
-            const saved = await writeItem(marker("project", key), [stores.projects, stores.preferences, stores.chats], async (restore) => {
-                const { document, preferences, threads, incomplete } = await restoreLegacyProject(item, restore);
+            const saved = await writeItem(marker("project", key), [stores.projects, stores.preferences, stores.chats], async (restore, lookupKind) => {
+                const { document, preferences, threads, incomplete } = await restoreLegacyProject(item, restore, lookupKind);
                 return {
                     incomplete,
                     async write(tx) {

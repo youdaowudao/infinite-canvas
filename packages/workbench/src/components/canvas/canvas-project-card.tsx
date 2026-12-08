@@ -6,11 +6,9 @@ import { Input } from "@infinite-canvas/plugin-sdk/ui/input";
 
 import { useCanvasStore, type CanvasProject } from "@workbench/stores/canvas/use-canvas-store";
 import { useCanvasUiStore } from "@workbench/stores/canvas/use-canvas-ui-store";
-import { useProjectExport } from "@workbench/hooks/use-project-export";
 import { useCanvasProjectActions } from "@workbench/hooks/use-canvas-project-actions";
 
-export function CanvasProjectCard({ project }: { project: CanvasProject }) {
-    const exportProjects = useProjectExport();
+export function CanvasProjectCard({ project, onExport }: { project: CanvasProject; onExport: (project: CanvasProject) => void }) {
     const navigate = useNavigate();
     const [searchParams] = useSearchParams();
     const { scope, renameProject } = useCanvasProjectActions(`project-card:${project.id}`);
@@ -94,7 +92,7 @@ export function CanvasProjectCard({ project }: { project: CanvasProject }) {
                         </>
                     ) : (
                         <>
-                            <Button variant="ghost" size="icon-xs" disabled={Boolean(deletionStatus)} onClick={() => void exportProjects([project], project.title || "无限画布")} aria-label="导出"><Download className="size-4" /></Button>
+                            <Button variant="ghost" size="icon-xs" disabled={Boolean(deletionStatus)} onClick={() => onExport(project)} aria-label="导出"><Download className="size-4" /></Button>
                             <Button variant="ghost" size="icon-xs" disabled={Boolean(deletionStatus)} onClick={beginTitleEditing} aria-label="重命名"><Pencil className="size-4" /></Button>
                             <Button variant="ghost" size="icon-xs" disabled={deletionStatus === "pending"} aria-busy={deletionStatus === "pending"} onClick={() => setDeleteIds([project.id])} aria-label={deletionStatus === "error" ? "重试删除" : "删除"}>
                                 {deletionStatus === "pending" ? <LoaderCircle className="size-4 animate-spin" /> : <Trash2 className="size-4" />}

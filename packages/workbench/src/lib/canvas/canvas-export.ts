@@ -10,9 +10,9 @@ import { exportProjectArchive } from "./work-archive";
 import type { CanvasProject } from "@workbench/stores/canvas/use-canvas-store";
 import type { readNodeResource } from "./node-registry";
 
-export async function exportCanvasProjects(projects: readonly ReadonlySnapshot<CanvasProject>[], fileName = "无限画布", signal = new AbortController().signal) {
+export async function exportCanvasProjects(projects: readonly ReadonlySnapshot<CanvasProject>[], fileName = "无限画布", signal = new AbortController().signal, includeChats = false) {
     signal.throwIfAborted();
-    const zip = await exportProjectArchive(projects, signal);
+    const zip = await exportProjectArchive(projects, signal, includeChats);
     signal.throwIfAborted();
     saveAs(zip, `${safeFileName(fileName)}.zip`);
 }

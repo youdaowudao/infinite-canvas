@@ -362,7 +362,7 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
     const getCanvasCenter = view?.getCenter;
 
     useCanvasProjectMenu(session);
-    useCanvasProjectExport(session);
+    const exportDialog = useCanvasProjectExport(session);
     useMediaPicker(session, getCanvasCenter);
     useLayoutEffect(() => getCanvasCenter ? registerCanvasCreationMenus(session, getCanvasCenter) : undefined, [session, getCanvasCenter]);
     useVideoFrameCapture(session, (nodeId, resource) => {
@@ -1229,6 +1229,7 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
                 {nodeInfo ? <CanvasNodeInfoModal node={infoNode} open={Boolean(infoNode)} onClose={nodeInfo.close} /> : null}
 
                 {imageEditors}
+                {exportDialog}
 
                 <CanvasDialog title="图片详情" open={Boolean(imagePreview)} onClose={() => imagePreview?.close()}>
                     <div className="flex max-h-[80vh] items-center justify-center">

@@ -6,7 +6,6 @@ import { PluginError } from "@infinite-canvas/shared/plugins";
 import { StorageError } from "@infinite-canvas/shared/storage-data";
 import { archiveResourceId, archiveResources, assertArchiveInstall, decodeWorkArchive, encodeWorkArchive, mapArchiveThread, type ArchiveEntry, type ArchiveInstall, type ArchivePreferences, type ArchiveResource, type WorkArchive } from "@infinite-canvas/shared/work-archive";
 import { storage } from "@workbench/services/storage/runtime";
-import { readProjectChats, receiveProjectChats } from "@workbench/stores/use-agent-chat-store";
 import { useCanvasStore, type CanvasProject } from "@workbench/stores/canvas/use-canvas-store";
 import { nanoid } from "nanoid";
 import { cloneNodeForCopy } from "./node-copy";
@@ -46,9 +45,13 @@ async function collect(entries: ArchiveEntry[], signal: AbortSignal): Promise<Wo
     return { entries: snapshots, files: reads.map((item) => { if (item.status === "rejected") throw item.reason; return item.value; }) };
 }
 
-async function collectCanvases(projects: readonly ReadonlySnapshot<CanvasProject>[], signal: AbortSignal): Promise<WorkArchive> {
+async function collectCanvases(projects: readonly ReadonlySnapshot<CanvasProject>[], signal: AbortSignal, includeChats: boolean): Promise<WorkArchive> {
     signal.throwIfAborted();
-    const results = await Promise.allSettled(projects.map(canvasSnapshot).map(async (entry) => {
+    const snapshots = projects.map(canvasSnapshot);
+    if (!includeChats) return collect(snapshots.map((entry) => ({ ...entry, threads: [], activeThreadId: null })), signal);
+    const { readProjectChats } = await import("@workbench/stores/use-agent-chat-store");
+    signal.throwIfAborted();
+    const results = await Promise.allSettled(snapshots.map(async (entry) => {
         const { threads, activeThreadId } = await readProjectChats(entry.document.id);
         return { ...entry, threads: JSON.parse(JSON.stringify(threads)), activeThreadId };
     }));
@@ -56,10 +59,23 @@ async function collectCanvases(projects: readonly ReadonlySnapshot<CanvasProject
     return collect(entries, signal);
 }
 
-export async function exportProjectArchive(projects: readonly ReadonlySnapshot<CanvasProject>[], signal: AbortSignal) {
-    const zip = await encodeWorkArchive(await collectCanvases(projects, signal));
+export async function exportProjectArchive(projects: readonly ReadonlySnapshot<CanvasProject>[], signal: AbortSignal, includeChats = false) {
+    const zip = await encodeWorkArchive(await collectCanvases(projects, signal, includeChats));
     signal.throwIfAborted();
     return zip;
+}
+
+export function externalCanvasMedia(projects: readonly ReadonlySnapshot<CanvasProject>[]) {
+    const external = (value: string | undefined) => !!value && /^https?:\/\//i.test(value);
+    const mediaTypes = new Set(["image", "video", "audio"]);
+    return projects.flatMap((project) => project.nodes.flatMap((node) => {
+        const meta = node.metadata;
+        if (!meta) return [];
+        const hasExternal = (mediaTypes.has(node.type) || meta.mediaKind !== undefined) && !meta.storageKey && external(meta.content) ||
+            meta.images?.some((image) => !image.storageKey && external(image.content)) ||
+            meta.references?.some((ref) => "url" in ref && external(ref.url));
+        return hasExternal ? [{ id: JSON.stringify([project.id, node.id]), project: project.title || "未命名画布", node: node.title || "未命名节点" }] : [];
+    }));
 }
 
 export async function exportWorkArchive(works: PluginStandaloneWork[], signal: AbortSignal) {
@@ -116,6 +132,7 @@ async function publish(make: () => Promise<Prepared[]>, signal: AbortSignal): Pr
         try {
             await storage.installArchive(install, preferences);
             if (install.target.kind === "canvas") {
+                const { receiveProjectChats } = await import("@workbench/stores/use-agent-chat-store");
                 const id = install.target.document.id;
                 await receiveProjectChats(id, activeThreadId ?? null);
                 await useCanvasStore.getState().receiveProject(id);
@@ -132,23 +149,27 @@ async function importArchive(file: Blob, author: { owner: string; packageName: s
     signal.throwIfAborted();
     const bytes = await file.arrayBuffer();
     signal.throwIfAborted();
-    return publish(async () => {
-        const archive = decodeWorkArchive(new Uint8Array(bytes));
+    const data = new Uint8Array(bytes);
+    const legacy = author === null ? await (await import("./legacy-work-archive")).decodeLegacyWorkArchive(data, signal) : undefined;
+    const items = await publish(async () => {
+        const archive = legacy?.archive ?? decodeWorkArchive(data);
         if (archive.entries.some((entry) => author === null ? entry.kind !== "canvas" : entry.kind !== "work" || entry.work.owner !== author.owner || entry.work.packageName !== author.packageName)) throw new StorageError("STORAGE_INVALID");
         return prepare(archive, "import", signal);
     }, signal);
+    return { items, incomplete: legacy?.incomplete ?? [] };
 }
 
 export async function importProjectArchive(file: Blob, signal: AbortSignal) {
-    return (await importArchive(file, null, signal)).map((entry) => entry.workId);
+    const { items, incomplete } = await importArchive(file, null, signal);
+    return { ids: items.map((entry) => entry.workId), incomplete };
 }
 
 export async function importWorkArchive(file: Blob, author: { owner: string; packageName: string }, signal: AbortSignal): Promise<PluginWorkInfo[]> {
-    return importArchive(file, author, signal);
+    return (await importArchive(file, author, signal)).items;
 }
 
 export async function copyCanvasProject(project: CanvasProject, title: string, signal: AbortSignal) {
-    const items = await publish(async () => prepare(await collectCanvases([project as ReadonlySnapshot<CanvasProject>], signal), "copy", signal, title), signal);
+    const items = await publish(async () => prepare(await collectCanvases([project as ReadonlySnapshot<CanvasProject>], signal, true), "copy", signal, title), signal);
     return items[0].workId;
 }
 

@@ -21,6 +21,7 @@ import { AssetPickerModal } from "@workbench/components/canvas/asset-picker-moda
 import { ImagePreviewGroup } from "@workbench/components/ui/image-preview-group";
 import { useCopyText } from "@workbench/hooks/use-copy-text";
 import { useGroupedImagePreview } from "@workbench/hooks/use-grouped-image-preview";
+import { useProjectExport } from "@workbench/hooks/use-project-export";
 import { useReferenceImages } from "@workbench/hooks/use-reference-images";
 import { useReferencePaste } from "@workbench/hooks/use-reference-paste";
 import { ALL_PROMPTS_OPTION, type Prompt } from "@workbench/services/api/prompts";
@@ -38,6 +39,7 @@ const MATERIALS_LOAD_AHEAD = 480;
 
 export default function HomePage() {
     const navigate = useNavigate();
+    const { exportProjects, dialog: exportDialog } = useProjectExport();
     const config = useEffectiveConfig();
     const updateConfig = useConfigStore((state) => state.updateConfig);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
@@ -170,7 +172,7 @@ export default function HomePage() {
                         </div>
                     </div>
                     {!hydrated ? <p className="py-10 text-center text-sm text-muted-foreground">正在读取画布…</p> : projects.length ? <div className="mt-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-                        {projects.slice(0, 3).map((project) => <CanvasProjectCard key={project.id} project={project} />)}
+                        {projects.slice(0, 3).map((project) => <CanvasProjectCard key={project.id} project={project} onExport={(item) => exportProjects([item], item.title || "无限画布")} />)}
                     </div> : <div className="mt-5 flex flex-col items-center gap-3 rounded-xl border border-dashed border-border py-10 text-center">
                         <p className="text-sm text-muted-foreground">还没有画布</p>
                         <Button type="button" size="sm" onClick={() => navigate("/canvas?mode=new")}><Plus className="size-4" />新建画布</Button>
@@ -195,6 +197,7 @@ export default function HomePage() {
             </section>
         </div>
         <PromptDetailDialog prompt={selectedPrompt} onClose={() => setSelectedPrompt(null)} onCopy={(text) => void copyText(text, "提示词已复制")} onSaveAsset={(item) => void savePromptAsset(item)} />
+        {exportDialog}
         <PromptSelectDialog open={promptDialogOpen} onOpenChange={setPromptDialogOpen} onSelect={setPrompt} />
         <AssetPickerModal open={assetPickerOpen} parentSignal={pageSignal.current.signal} onInsert={insertPickedAsset} onClose={() => setAssetPickerOpen(false)} />
         {preview ? <ImagePreviewGroup items={preview.items} current={preview.index} open onChange={preview.select} onOpenChange={(open) => { if (!open) preview.close(); }} /> : null}

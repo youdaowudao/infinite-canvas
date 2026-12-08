@@ -1,14 +1,12 @@
 import { useLayoutEffect } from "react";
-import { toast } from "sonner";
-import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { Download } from "lucide-react";
 import { menus } from "@infinite-canvas/plugin-sdk/builtin";
 import type { CanvasSession } from "@workbench/lib/canvas/canvas-session";
-import { hostActions } from "@workbench/lib/canvas/host-actions";
-import { registerCanvasProjectExport } from "@workbench/lib/canvas/project-export";
+import { canvasExportSnapshot, registerCanvasProjectExport } from "@workbench/lib/canvas/project-export";
+import { useProjectExport } from "@workbench/hooks/use-project-export";
 import { builtinPlugin } from "@workbench/lib/plugins/registry";
 
-export function registerCanvasProjectExportView(session: CanvasSession, feedback: Pick<typeof toast, "loading" | "success" | "error" | "dismiss"> = toast) {
+function registerCanvasProjectExportView(session: CanvasSession, exportProjects: ReturnType<typeof useProjectExport>["exportProjects"]) {
     const releaseCommand = registerCanvasProjectExport(session);
     const releaseMenu = builtinPlugin.extensions.contribute(menus, {
         id: "builtin:canvas-project-export",
@@ -21,19 +19,11 @@ export function registerCanvasProjectExportView(session: CanvasSession, feedback
                 const index = next.findIndex((item) => item.id === "builtin:history:separator");
                 next.splice(index < 0 ? next.length : index, 0, {
                     id: "builtin:export", type: "action", title: "导出当前画布", icon: <Download />,
-                    run: async () => {
+                    run: () => {
                         ctx.signal.throwIfAborted();
                         canvas.signal.throwIfAborted();
-                        const notice = feedback.loading("正在导出当前画布…", { duration: Infinity });
-                        try {
-                            await hostActions.canvasExportProject(undefined, canvas.signal);
-                            if (!ctx.signal.aborted && !canvas.signal.aborted) feedback.success("已导出当前画布", workbenchMessageOptions.success);
-                        } catch (error) {
-                            console.error("[canvas] project export", error);
-                            if (!ctx.signal.aborted && !canvas.signal.aborted) feedback.error("导出失败，请重试。", workbenchMessageOptions.error);
-                        } finally {
-                            feedback.dismiss(notice);
-                        }
+                        const project = canvasExportSnapshot(session);
+                        exportProjects([project], project.title || "无限画布", session.signal);
                     },
                 });
                 return next;
@@ -44,5 +34,7 @@ export function registerCanvasProjectExportView(session: CanvasSession, feedback
 }
 
 export function useCanvasProjectExport(session: CanvasSession) {
-    useLayoutEffect(() => registerCanvasProjectExportView(session), [session]);
+    const { exportProjects, dialog } = useProjectExport();
+    useLayoutEffect(() => registerCanvasProjectExportView(session, exportProjects), [session, exportProjects]);
+    return dialog;
 }

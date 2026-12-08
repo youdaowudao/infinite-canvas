@@ -7,7 +7,7 @@ import { archivePreferencesSchema } from "@infinite-canvas/shared/work-archive";
 import type { ImageLog, VideoLog } from "@workbench/services/create/logs";
 
 const missingMedia = "旧版保存的媒体文件已找不到";
-type MediaKind = "image" | "video" | "audio";
+export type MediaKind = "image" | "video" | "audio";
 type MediaInput = { storageKey?: unknown; url?: unknown; dataUrl?: unknown; content?: unknown };
 export type LegacyMedia = { storageKey: string } | { url: string };
 export type RestoreMedia = (kind: MediaKind, input: MediaInput) => Promise<LegacyMedia | undefined>;
@@ -21,6 +21,7 @@ const legacyProjectSchema = canvasDocumentSchema.omit({ schemaVersion: true, nod
     backgroundMode: z.unknown().optional(),
     showImageInfo: z.unknown().optional(),
     chatSessions: z.array(z.unknown()).optional(),
+    activeChatId: z.string().nullable().optional(),
 });
 const legacyThreadSchema = z.object({
     id: z.string().min(1), title: z.string(), updatedAt: archiveThreadSchema.shape.updatedAt,
@@ -40,12 +41,22 @@ function mediaKind(value: string): MediaKind | undefined {
     if (value === "image" || value === "video" || value === "audio") return value;
 }
 
-async function restoreNode(value: unknown, restore: RestoreMedia) {
+function configuredNodeType(generationMode: unknown) {
+    return generationMode === "text" ? "text" : mediaKind(string(generationMode)) ?? "image";
+}
+
+export function legacyReferenceKind(key: string, mime?: string) {
+    const separator = key.indexOf(":");
+    const prefix = separator > 0 ? mediaKind(key.slice(0, separator)) : undefined;
+    return prefix ?? mediaKind(mime?.split("/", 1)[0].trim().toLowerCase() ?? "");
+}
+
+async function restoreNode(value: unknown, restore: RestoreMedia, referenceKind: (ref: string) => Promise<MediaKind | undefined>) {
     const node = legacyNodeSchema.parse(value);
     const metadata = node.metadata;
     if (!metadata) return canvasNodeSchema.parse(node);
     if (node.type === "config") {
-        node.type = metadata.generationMode === "text" ? "text" : mediaKind(string(metadata.generationMode)) ?? "image";
+        node.type = configuredNodeType(metadata.generationMode);
         if (node.type === "text" && !metadata.content) metadata.content = string(metadata.composerContent, string(metadata.prompt));
     }
     if (metadata.status === "loading") {
@@ -65,9 +76,12 @@ async function restoreNode(value: unknown, restore: RestoreMedia) {
     }
     if (Array.isArray(metadata.references)) {
         const references = await Promise.all(metadata.references.map(async (url) => {
-            if (typeof url !== "string" || !/^(https?:|data:|blob:)/i.test(url)) return;
-            const media = await restore("image", { url });
-            if (media) return { kind: "image" as const, ...media };
+            if (typeof url !== "string" || !url) return;
+            const isUrl = /^(https?:|data:|blob:)/i.test(url);
+            const kind = await referenceKind(url) ?? (isUrl ? "image" : undefined);
+            if (!kind) return;
+            const media = await restore(kind, isUrl ? { url } : { storageKey: url });
+            if (media) return { kind, ...media };
         }));
         metadata.references = references.filter(Boolean);
     }
@@ -78,14 +92,37 @@ async function restoreNode(value: unknown, restore: RestoreMedia) {
     return canvasNodeSchema.parse(node);
 }
 
-export async function restoreLegacyProject(value: unknown, restore: RestoreMedia) {
+export async function restoreLegacyProject(value: unknown, readMedia: RestoreMedia, lookupKind?: (key: string) => Promise<MediaKind | undefined>) {
     const project = legacyProjectSchema.parse(value);
     // 对单个损坏节点保留位置和已有文字，避免阻塞其它节点和整个作品。
     const nodes = [];
     let incomplete = false;
+    const associated = new Map<string, MediaKind>();
+    for (const input of project.nodes) {
+        const { data } = legacyNodeSchema.safeParse(input);
+        if (!data?.metadata) continue;
+        const kind = mediaKind(data.type === "config" ? configuredNodeType(data.metadata.generationMode) : data.type);
+        if (!kind) continue;
+        for (const alias of [data.metadata.storageKey, data.metadata.content]) {
+            if (typeof alias === "string" && alias) associated.set(alias, kind);
+        }
+    }
+    const restore: RestoreMedia = async (kind, input) => {
+        const result = await readMedia(kind, input);
+        if (!result) incomplete = true;
+        return result;
+    };
     for (const input of project.nodes) {
         try {
-            nodes.push(await restoreNode(input, restore));
+            const original = legacyNodeSchema.parse(input);
+            const node = await restoreNode(original, restore, async (ref) => {
+                const kind = associated.get(ref) ?? legacyReferenceKind(ref, /^data:([^;,]+)/i.exec(ref)?.[1]) ??
+                    (/^(https?:|data:|blob:)/i.test(ref) ? undefined : await lookupKind?.(ref));
+                if (!kind && !/^(https?:|data:|blob:)/i.test(ref)) incomplete = true;
+                return kind;
+            });
+            if (Array.isArray(original.metadata?.references) && original.metadata.references.length !== node.metadata?.references?.length) incomplete = true;
+            nodes.push(node);
         } catch (error) {
             if (!(error instanceof z.ZodError)) throw error;
             const base = legacyNodeSchema.safeParse(input);
@@ -138,7 +175,8 @@ export async function restoreLegacyProject(value: unknown, restore: RestoreMedia
             messages: messages.flatMap(({ role, text }) => role === "user" || role === "assistant" ? [{ role, content: text }] : []),
         }));
     }
-    return { document, preferences: preferences.success ? preferences.data : undefined, threads, incomplete };
+    const activeThreadId = threads.some((thread) => thread.id === project.activeChatId) ? project.activeChatId! : null;
+    return { document, preferences: preferences.success ? preferences.data : undefined, threads, activeThreadId, incomplete };
 }
 
 export async function restoreLegacyAsset(value: unknown, restore: RestoreMedia) {
