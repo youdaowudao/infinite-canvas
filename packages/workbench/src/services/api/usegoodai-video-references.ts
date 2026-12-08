@@ -29,6 +29,7 @@ export function copyUseGoodAIVideoSpecs(previous: ChannelModel[], current: Chann
     for (const model of current) {
         const old = previous.find((item) => item.name === model.name);
         if (!old || !recoveredSpecs.has(old)) continue;
+        if (!appliedSpecReads.has(model) && JSON.stringify(old.videoSpec) !== JSON.stringify(model.videoSpec)) continue;
         const version = appliedSpecReads.get(old) ?? 0;
         if (version < (appliedSpecReads.get(model) ?? 0)) continue;
         recoveredSpecs.set(model, recoveredSpecs.get(old)!);

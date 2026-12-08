@@ -463,3 +463,13 @@ test("实际渠道改名重建模型时保留新目录版本，晚到旧回执�
     cacheUseGoodAIVideoSpecs([next], new Map([[next.name, spec]]), oldVersion);
     assert.equal(cachedUseGoodAIVideoSpec(next), forbidden);
 });
+
+test("重载得到不同持久化目录时，不把本页旧缓存覆盖到新规格", () => {
+    const value = config();
+    const old = value.channels[0].groups[0].models[0];
+    cacheUseGoodAIVideoSpecs([old], new Map([[old.name, spec]]));
+    const currentSpec = { ...spec, combinations: [{ ...spec.combinations[0], references: noReferences }] };
+    const reloaded = { ...old, videoSpec: currentSpec };
+    copyUseGoodAIVideoSpecs([old], [reloaded]);
+    assert.equal(cachedUseGoodAIVideoSpec(reloaded), currentSpec);
+});

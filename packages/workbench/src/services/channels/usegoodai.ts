@@ -269,13 +269,17 @@ export async function connectUseGoodAI(data: UseGoodAIConnect, guard: AccountGua
     const accountSignal = modelAuthority.signal;
     const active = () => !accountSignal.aborted && (legacy || activeAccount === accountId)
         && !guard.signal?.aborted && guard.isCurrent();
-    const authority = { ...guard, isCurrent: active };
     if (active()) connectionCatalogIds.add(id);
     const channel = createModelChannel({ id, name: groupName, baseUrl: USEGOODAI_API_URL, groups: [{ id, name: groupName, apiKey, models: [] }] });
     const group = channel.groups[0];
     let names: string[] = [];
     let videoModels: ReadonlyMap<string, VideoRelaySpec> | undefined;
     let catalogVersion = 0;
+    const catalogCurrent = () => {
+        const live = useConfigStore.getState().config.channels.find((item) => item.id === id)?.groups[0];
+        return !catalogVersion || live?.apiKey !== apiKey || isUseGoodAIVideoSpecReadCurrent(live.models, catalogVersion);
+    };
+    const authority = { ...guard, isCurrent: () => active() && catalogCurrent() };
     const validate = async (): Promise<UseGoodAIConnectionError | undefined> => {
         try {
             catalogVersion = beginUseGoodAIVideoSpecRead();
@@ -406,6 +410,7 @@ export async function connectUseGoodAI(data: UseGoodAIConnect, guard: AccountGua
                 await updateUseGoodAIAccount(accountId, authority, update);
             if (!saved) return conflict;
             if (active()) {
+                if (!catalogCurrent()) return "CONNECTION_CHANGED";
                 if (videoModels) {
                     const live = useConfigStore.getState().config.channels.find((item) => item.id === id)?.groups[0];
                     if (live?.apiKey === apiKey) cacheUseGoodAIVideoSpecs(live.models, videoModels, catalogVersion);
