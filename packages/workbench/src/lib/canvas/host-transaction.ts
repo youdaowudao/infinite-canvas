@@ -3,9 +3,10 @@ import type { CanvasDocumentOp } from "@infinite-canvas/shared/canvas/ops/apply"
 import { PluginError } from "@infinite-canvas/shared/plugins";
 
 // 仅宿主登记的业务命令可以同步接收已由该命令预先校验的文件；回调不出现于插件公开对象中。
-export const hostTransactions = new WeakMap<PluginCanvas, (ops: CanvasDocumentOp[], options?: CanvasTransactionOptions) => CanvasSnapshot>();
+type HostTransactionOptions = CanvasTransactionOptions & { generation?: { owner: AbortSignal; nodeId: string; slotId?: string } };
+export const hostTransactions = new WeakMap<PluginCanvas, (ops: CanvasDocumentOp[], options?: HostTransactionOptions) => CanvasSnapshot>();
 
-export function commitHostTransaction(canvas: PluginCanvas, ops: CanvasDocumentOp[], options?: CanvasTransactionOptions) {
+export function commitHostTransaction(canvas: PluginCanvas, ops: CanvasDocumentOp[], options?: HostTransactionOptions) {
     const commit = hostTransactions.get(canvas);
     if (!commit) throw new PluginError("PLUGIN_INACTIVE");
     return commit(ops, options);

@@ -26,7 +26,7 @@ export type ApplyCanvasImageResult = (target: { nodeId: string; signal: AbortSig
 type ImageEditGeneration = {
     session: CanvasSession;
     getConfig: () => AiConfig;
-    startGenerationRequest: (targetNodeId: string, originNodeId: string, runningId?: string, controller?: AbortController, parentSignal?: AbortSignal) => AbortController;
+    startGenerationRequest: (targetNodeId: string, originNodeId: string, runningId?: string, controller?: AbortController, parentSignal?: AbortSignal, targetType?: string) => AbortController;
     finishGenerationRequest: (targetNodeId: string, controller: AbortController) => boolean;
     task: Pick<ReturnType<typeof useCanvasTasks>, "options">;
     applyImageResult: ApplyCanvasImageResult;
@@ -77,18 +77,18 @@ export function createImageEditCommands(generation: ImageEditGeneration) {
         let resultAccepted = false;
         const revision = session.getSnapshot().revision;
         const checkNodes = () => {
+            if (created && !session.signal.aborted && session.getSnapshot().nodes.find((item) => item.id === childId)?.type !== CanvasNodeType.Image) targetLost = true;
             if (signal.aborted) return;
             try {
                 const current = source(nodeId, context);
-                targetLost = created && session.getSnapshot().nodes.find((item) => item.id === childId)?.type !== CanvasNodeType.Image;
                 if (targetLost || current.node.type !== node.type || current.resource.contributionId !== resource.contributionId || current.resource.storageKey !== resource.storageKey || current.resource.url !== resource.url) controller.abort(new PluginError("PLUGIN_NOT_FOUND"));
             } catch (error) { controller.abort(error); }
         };
         const unsubscribe = session.subscribe(checkNodes);
         const unsubscribeRegistry = pluginRegistry.subscribeAll(checkNodes);
-        const unsubscribeHistory = session.on("document.committed", (event) => {
+        const unsubscribeHistory = session.on("task-targets.changed", (event) => {
             if (event.revision <= revision) return;
-            if (event.operation !== "transact" || event.removedNodeIds?.includes(childId)) targetLost = true;
+            if (event.removedNodeIds?.includes(childId) || created && event.nodes.find((item) => item.id === childId)?.type !== CanvasNodeType.Image) targetLost = true;
             if (targetLost || event.removedNodeIds?.includes(nodeId)) controller.abort(new PluginError("PLUGIN_INACTIVE"));
         });
         try {
@@ -107,14 +107,14 @@ export function createImageEditCommands(generation: ImageEditGeneration) {
                 nodes.push({ id: childId, type: CanvasNodeType.Image, title: mask ? mask.prompt.slice(0, 32) || "局部编辑结果" : buildAngleLabel((input as AngleInput).params), position: { x: node.position.x + node.width + 96, y: node.position.y }, width: size.width, height: size.height, metadata: generate ? { prompt, status: "loading", ...generationMetadata } : { prompt } });
                 signal.throwIfAborted();
                 if (generate) {
-                    generation.startGenerationRequest(childId, node.id, childId, controller, context.signal);
+                    generation.startGenerationRequest(childId, node.id, childId, controller, context.signal, CanvasNodeType.Image);
                     started = true;
                     generation.setRunningNodeId(childId);
                 }
                 commitHostTransaction(context.canvas!, [
                     ...nodes.map((node) => ({ type: "add_node" as const, node })),
                     ...references.map((reference) => ({ type: "connect_nodes" as const, connection: { id: nanoid(), fromNodeId: reference.id, toNodeId: childId } })),
-                ], { selection: { nodeIds: [childId], connectionId: null } });
+                ], { selection: { nodeIds: [childId], connectionId: null }, ...(generate && { generation: { owner: signal, nodeId: childId } }) });
                 created = true;
             }
             checkNodes();
@@ -151,7 +151,7 @@ export function createImageEditCommands(generation: ImageEditGeneration) {
                 generation.setRunningNodeId((value) => value === childId ? null : value);
                 if (canceled && !targetLost && !session.signal.aborted) {
                     const pending = session.getSnapshot().nodes.find((item) => item.id === childId);
-                    if (pending?.metadata?.status === "loading" && !pending.metadata.tasks?.length) session.updateDocument((document) => ({ ...document, nodes: document.nodes.map((item) => item.id === childId ? { ...item, metadata: { ...item.metadata, status: "idle", errorDetails: undefined } } : item) }), { source: { kind: "system", id: "generation" }, history: false });
+                    if (pending?.type === CanvasNodeType.Image && pending.metadata?.status === "loading" && !pending.metadata.tasks?.length) session.updateDocument((document) => ({ ...document, nodes: document.nodes.map((item) => item.id === childId ? { ...item, metadata: { ...item.metadata, status: "idle", errorDetails: undefined } } : item) }), { source: { kind: "system", id: "generation" }, history: false });
                 }
             }
         }

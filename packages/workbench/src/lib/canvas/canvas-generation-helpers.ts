@@ -94,6 +94,29 @@ export function resetWebVideoSubmission(node: CanvasNodeData): CanvasNodeData {
     return { ...node, metadata };
 }
 
+export function settleMissingSourceTasks(nodes: CanvasNodeData[], targetId?: string) {
+    const ids = new Set(nodes.map((node) => node.id));
+    return nodes.map<CanvasNodeData>((node) => {
+        const meta = node.metadata;
+        if (!meta || targetId !== undefined && node.id !== targetId) return node;
+        const missing = meta.tasks?.filter(({ sourceId }) => !ids.has(sourceId)) ?? [];
+        const videoMissing = !!meta.webVideoTask && !ids.has(meta.webVideoTask.sourceId);
+        if (!missing.length && !videoMissing) return node;
+        const errorDetails = "生成来源节点已移除，恢复后可查询原任务。";
+        const stillObserved = meta.tasks?.some(({ sourceId }) => ids.has(sourceId)) ?? false;
+        const slots = new Set(missing.map(({ slotId }) => slotId));
+        const mark = <T extends { id: string; status: string }>(slot: T) => slots.has(slot.id) && slot.status === "loading"
+            ? { ...slot, status: "error" as const, errorDetails } : slot;
+        const failed = meta.status === "loading" && !stillObserved;
+        const images = meta.images?.map(mark);
+        const texts = meta.texts?.map(mark);
+        if (!failed && images?.every((slot, i) => slot === meta.images?.[i]) !== false &&
+            texts?.every((slot, i) => slot === meta.texts?.[i]) !== false) return node;
+        const hasResult = !!meta.storageKey || [...(images ?? []), ...(texts ?? [])].some((slot) => slot.status === "success");
+        return { ...node, metadata: { ...meta, images, texts, ...(failed && { status: hasResult ? "success" as const : "error" as const, errorDetails }) } };
+    });
+}
+
 export function resetInterruptedGeneration(nodes: CanvasNodeData[], projectId: string, localMode: boolean) {
     const current = nodes.map((original) => {
         const node = resetWebVideoSubmission(original);
@@ -114,7 +137,7 @@ export function resetInterruptedGeneration(nodes: CanvasNodeData[], projectId: s
             activeNodes.add(task.sourceId);
         }
     }
-    return current.map<CanvasNodeData>((node) => {
+    return settleMissingSourceTasks(current.map<CanvasNodeData>((node) => {
         if (node.metadata?.status !== "loading" || activeNodes.has(node.id)) return node;
         const hasResult = (node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio) && hasNodeMedia(node);
         return {
@@ -126,7 +149,7 @@ export function resetInterruptedGeneration(nodes: CanvasNodeData[], projectId: s
                 texts: node.metadata.texts?.map((text) => (text.status === "loading" ? { ...text, status: "error" as const, errorDetails: "页面刷新后生成已中断，请重新生成。" } : text)),
             },
         };
-    });
+    }));
 }
 
 export function isGenerationCanceled(error: unknown) {

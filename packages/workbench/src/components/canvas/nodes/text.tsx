@@ -63,7 +63,8 @@ export function TextContent({ ctx }: CanvasNodeContentProps) {
                 style={textStyle} value={content} references={references} highlightLabels={false} onChange={update}
                 onBlur={() => setEditing(false)} onKeyDown={(event) => { if (event.key === "Escape") setEditing(false); }}
                 onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()} onWheel={(event) => event.stopPropagation()}
-            /> : content ? <div className={`thin-scrollbar block h-full w-full overflow-y-auto whitespace-pre-wrap break-words bg-transparent font-mono ${padding}`} style={textStyle} onWheel={(event) => event.stopPropagation()}>{content}</div>
+            /> : primary?.status === "error" ? <TextSlotStatus ctx={ctx} text={primary} />
+                : content ? <div className={`thin-scrollbar block h-full w-full overflow-y-auto whitespace-pre-wrap break-words bg-transparent font-mono ${padding}`} style={textStyle} onWheel={(event) => event.stopPropagation()}>{content}</div>
                 : primary ? <TextSlotStatus ctx={ctx} text={primary} /> : <div className="p-4 font-mono" style={{ color: theme.node.placeholder }}>双击编辑文字</div>}
         </div>
         {texts.length > 1 ? <button
@@ -83,18 +84,24 @@ function ExpandedTextCard({ ctx, text, index, onSetPrimary }: { ctx: CanvasNodeC
     const x = (slot % columns) * (node.width + 18);
     const y = (Math.floor(slot / columns) - rows + 1) * (node.height + 18);
     return <div className="absolute z-20 overflow-hidden rounded-3xl border shadow-[0_18px_50px_rgba(28,25,23,.14)]" style={{ left: x, top: y, width: node.width, height: node.height, background: theme.node.panel, borderColor: theme.node.stroke, "--batch-from-x": `${-x}px`, "--batch-from-y": `${-y}px`, "--batch-from-rotate": `${4 + index * 2}deg`, animation: `canvas-batch-child-in 320ms ${index * 35}ms cubic-bezier(.2,.85,.18,1) both` } as CSSProperties} onMouseDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
-        {text.content ? <><div className="thin-scrollbar h-full overflow-y-auto whitespace-pre-wrap break-words px-4 pb-4 pt-14 font-mono text-sm leading-6" style={{ color: theme.node.text }} onWheel={(event) => event.stopPropagation()}>{text.content}</div>
+        {text.status !== "error" && text.content ? <><div className="thin-scrollbar h-full overflow-y-auto whitespace-pre-wrap break-words px-4 pb-4 pt-14 font-mono text-sm leading-6" style={{ color: theme.node.text }} onWheel={(event) => event.stopPropagation()}>{text.content}</div>
             <button type="button" className="pointer-events-none absolute right-2.5 top-2.5 flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium opacity-0 transition duration-150 hover:bg-black/5 group-hover/node:pointer-events-auto group-hover/node:opacity-100 dark:hover:bg-white/10" style={{ color: theme.node.text }} onClick={(event) => { event.stopPropagation(); onSetPrimary(); }}><Star className="size-3.5" style={{ color: theme.node.activeStroke }} />设为主文本</button></>
             : <TextSlotStatus ctx={ctx} text={text} />}
     </div>;
 }
 
 function TextSlotStatus({ ctx, text }: { ctx: CanvasNodeContext; text: TextSlot }) {
-    const { theme } = ctx;
+    const { node, theme } = ctx;
     const failed = text.status === "error";
     const loading = text.status === "loading";
     return <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center" style={{ background: theme.node.fill, color: failed ? theme.node.text : theme.node.activeStroke }}>
         {failed ? <span className="text-xs leading-5">{text.errorDetails || "生成失败"}</span> : loading ? <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} /> : <span className="text-xs">没有返回内容</span>}
         {loading ? <span className="text-[10px] tracking-[0.2em]">生成中</span> : null}
+        {failed && <button type="button" disabled={ctx.isGenerating} className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs hover:opacity-80"
+            onMouseDown={(event) => event.stopPropagation()} onClick={(event) => {
+                event.stopPropagation();
+                void ctx.commands.execute(nodeRetry, { nodeId: node.id, slotId: text.id }, { scope: ctx.scope })
+                    .catch((error) => { if (!ctx.scope.signal.aborted) toast.error(getPluginErrorMessage(error), workbenchMessageOptions.error); });
+            }}><RefreshCw className="size-3.5" />{node.metadata?.tasks?.some((task) => task.slotId === text.id) ? "查询原任务" : "重试"}</button>}
     </div>;
 }

@@ -38,7 +38,7 @@ async function confirmSaved(session: CanvasSession, binding: CanvasWebVideoTask,
     } finally { check(); }
 }
 
-function setBinding(session: CanvasSession, binding: CanvasWebVideoTask, previous: CanvasWebVideoTask | null) {
+function setBinding(session: CanvasSession, binding: CanvasWebVideoTask, previous: CanvasWebVideoTask | null, generationOwner: AbortSignal) {
     const node = taskNode(session, binding);
     const current = node.metadata?.webVideoTask;
     const same = sameWebVideoTask(current, binding);
@@ -49,14 +49,14 @@ function setBinding(session: CanvasSession, binding: CanvasWebVideoTask, previou
     if (!same || node.metadata?.webVideoSubmissionId !== undefined || node.metadata?.status !== status || node.metadata.errorDetails !== undefined) {
         session.updateDocument((document) => ({ ...document, nodes: document.nodes.map((node) => node.id === binding.nodeId ? {
             ...node, metadata: { ...node.metadata, webVideoSubmissionId: undefined, webVideoSubmissionUncertain: undefined, webVideoUpload: undefined, webVideoTask: binding, status, errorDetails: undefined },
-        } : node) }), { source: { kind: "system", id: "web-video-task" }, history: false });
+        } : node) }), { source: { kind: "system", id: "web-video-task" }, history: false, generationOwner });
     }
 }
 
-export async function saveWebVideoTask(session: CanvasSession, binding: CanvasWebVideoTask, signal: AbortSignal, previous?: CanvasWebVideoTask): Promise<void> {
+export async function saveWebVideoTask(session: CanvasSession, binding: CanvasWebVideoTask, signal: AbortSignal, previous?: CanvasWebVideoTask, generationOwner = signal): Promise<void> {
     const running = AbortSignal.any([session.signal, signal]);
     running.throwIfAborted();
-    setBinding(session, binding, previous ?? null);
+    setBinding(session, binding, previous ?? null, generationOwner);
     await confirmSaved(session, binding, running);
 }
 
@@ -71,7 +71,7 @@ export async function readWebVideoTaskResult(session: CanvasSession, binding: Ca
         if (!unsaved.has(session)) unsaved.set(session, new Map());
         unsaved.get(session)!.set(binding.nodeId, { task: binding, fingerprint: options.originalFingerprint });
     }
-    if (options?.expected !== undefined) setBinding(session, binding, options.expected);
+    if (options?.expected !== undefined) setBinding(session, binding, options.expected, signal);
     const check = () => {
         if (observing.aborted) return;
         try {

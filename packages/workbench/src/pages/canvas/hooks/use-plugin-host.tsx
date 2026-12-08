@@ -5,7 +5,9 @@ import { usePluginViewScope } from "@workbench/hooks/use-plugin-view-scope";
 import { canvasNeighbors } from "@workbench/lib/canvas/graph-index";
 import { buildNodeContext } from "@workbench/lib/canvas/plugin-node-context";
 import { getNodeDefinition, getNodePluginId, resolveNodeTools } from "@workbench/lib/canvas/node-registry";
-import { setPluginCanvas } from "@workbench/lib/plugins/runtime";
+import { getPluginNodeContext, setPluginCanvas } from "@workbench/lib/plugins/runtime";
+import { nodeGenerate } from "@infinite-canvas/plugin-sdk/builtin";
+import { PluginError } from "@infinite-canvas/shared/plugins";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
 import type { CanvasNodeDefinition, CanvasNodeToolbarItem, CanvasPluginHost } from "@infinite-canvas/plugin-sdk";
 import type { CanvasNodeData } from "@infinite-canvas/shared/canvas/schema/canvas";
@@ -72,9 +74,9 @@ export function usePluginHost({ session, theme, dialogPanel, setDialogNodeId, is
         const definition = getNodeDefinition(panelNode.type);
         if (dialogPanel?.nodeId !== panelNode.id || !definition || (!definition.Panel && !definition.useBuiltinPanel)) return null;
         return <PluginBoundary key={panelNode.id} remountOnReset resetKey={definition} pluginId={getNodePluginId(panelNode.type)} contributionId={panelNode.type} callbackName="Panel">
-            <NodePanel node={panelNode} definition={definition} record={dialogPanel} host={pluginHost} theme={theme} onImageSettingsOpenChange={onImageSettingsOpenChange} />
+            <NodePanel node={panelNode} definition={definition} record={dialogPanel} host={pluginHost} session={session} theme={theme} onImageSettingsOpenChange={onImageSettingsOpenChange} />
         </PluginBoundary>;
-    }, [dialogPanel, pluginHost, theme, onImageSettingsOpenChange]);
+    }, [dialogPanel, pluginHost, session, theme, onImageSettingsOpenChange]);
     const buildNodeToolbarItems = useCallback((node: CanvasNodeData): CanvasNodeToolbarItem[] => {
         const ctx = buildNodeContext(pluginHost, node, theme, session.getSnapshot().viewport.k);
         return resolveNodeTools(ctx);
@@ -82,7 +84,7 @@ export function usePluginHost({ session, theme, dialogPanel, setDialogNodeId, is
     return { pluginHost, renderPluginPanel, buildNodeToolbarItems };
 }
 
-function NodePanel({ node, definition, record, host, theme, onImageSettingsOpenChange }: { node: CanvasNodeData; definition: CanvasNodeDefinition; record: OpenNodePanel; host: CanvasPluginHost; theme: PluginHostParams["theme"]; onImageSettingsOpenChange: PluginHostParams["onImageSettingsOpenChange"] }) {
+function NodePanel({ node, definition, record, host, session, theme, onImageSettingsOpenChange }: { node: CanvasNodeData; definition: CanvasNodeDefinition; record: OpenNodePanel; host: CanvasPluginHost; session: CanvasSession; theme: PluginHostParams["theme"]; onImageSettingsOpenChange: PluginHostParams["onImageSettingsOpenChange"] }) {
     const opener = useRef<HTMLElement | null>(null);
     const binding = usePluginViewScope(`node-panel:${record.nodeId}`, host.canvas.projectId, record.signal);
     useLayoutEffect(() => () => { if (binding) onImageSettingsOpenChange(binding.signal, false); }, [binding, onImageSettingsOpenChange]);
@@ -103,5 +105,13 @@ function NodePanel({ node, definition, record, host, theme, onImageSettingsOpenC
             <Panel ctx={ctx} onClose={ctx.closePanel} />
         </Dialog.Content></Dialog.Portal>
     </Dialog.Root>;
-    return Panel ? <Panel ctx={ctx} onClose={ctx.closePanel} /> : <CanvasNodePromptPanel ctx={ctx} mode={definition.useBuiltinPanel!.mode} onImageSettingsOpenChange={changeImageSettings} />;
+    if (Panel) return <Panel ctx={ctx} onClose={ctx.closePanel} />;
+    const mode = definition.useBuiltinPanel!.mode;
+    return <CanvasNodePromptPanel ctx={ctx} mode={mode} onImageSettingsOpenChange={changeImageSettings} onGenerate={async (prompt) => {
+        ctx.scope.signal.throwIfAborted();
+        const current = host.canvas.getSnapshot().nodes.find((item) => item.id === node.id);
+        if (current?.type !== node.type || getNodeDefinition(node.type) !== definition) throw new PluginError("PLUGIN_INACTIVE");
+        const { ctx: project } = getPluginNodeContext(node.type, session);
+        return project.commands.execute(nodeGenerate, { nodeId: node.id, mode, prompt }, { scope: project.scope });
+    }} />;
 }

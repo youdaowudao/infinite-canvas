@@ -21,7 +21,7 @@ import { CanvasVideoSettingsPopover } from "./canvas-video-settings-popover";
 import { CanvasTextSettingsPopover } from "./canvas-text-settings-popover";
 import { type CanvasGenerationMode, type CanvasNodeData } from "@infinite-canvas/shared/canvas/schema/canvas";
 import type { CanvasNodeContext, ReadonlyCanvasNode } from "@infinite-canvas/plugin-sdk";
-import { canvasApply, nodeGenerate, nodeStop } from "@infinite-canvas/plugin-sdk/builtin";
+import { canvasApply, nodeStop } from "@infinite-canvas/plugin-sdk/builtin";
 import { hostActions } from "@workbench/lib/canvas/host-actions";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import { getPluginErrorMessage } from "@infinite-canvas/shared/plugins";
@@ -35,10 +35,11 @@ export type CanvasNodeGenerationMode = CanvasGenerationMode;
 type CanvasNodePromptPanelProps = {
     ctx: CanvasNodeContext;
     mode: CanvasNodeGenerationMode;
+    onGenerate: (prompt: string) => Promise<unknown>;
     onImageSettingsOpenChange?: (open: boolean) => void;
 };
 
-export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: CanvasNodePromptPanelProps) {
+export function CanvasNodePromptPanel({ ctx, mode, onGenerate, onImageSettingsOpenChange }: CanvasNodePromptPanelProps) {
     const { node, isGenerating: isRunning } = ctx;
     const nodes = ctx.getNodes();
     const connectedNodes = ctx.getUpstream();
@@ -96,7 +97,8 @@ export function CanvasNodePromptPanel({ ctx, mode, onImageSettingsOpenChange }: 
         if ((!text && !canUseReferences) || isRunning) return;
         if (quantityInvalid) { toast.error("单批生成数量应为 1–15，请调整后再生成。", workbenchMessageOptions.error); return; }
         try { await pendingConfig.current; } catch { return; }
-        void ctx.commands.execute(nodeGenerate, { nodeId: node.id, mode, prompt: text }, { scope: ctx.scope }).catch((error) => {
+        if (ctx.scope.signal.aborted) return;
+        void onGenerate(text).catch((error) => {
             if (!isNodeGenerationStopped(error)) report(error);
         });
     };
