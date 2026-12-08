@@ -45,7 +45,7 @@ Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
 const { defaultConfig, useConfigStore, saveVideoReferenceMode, validVideoReferenceModes, resolveModelRequestConfig } = await import("../src/stores/use-config-store");
 const { callScriptsReady, useCallScriptStore } = await import("../src/stores/use-call-script-store");
 const { prepareVideoGeneration, createVideoGenerationTask } = await import("../src/services/api/video");
-const { videoReferencePreference, readUseGoodAIVideoSpec, cachedUseGoodAIVideoSpec, cacheUseGoodAIVideoSpecs, beginUseGoodAIVideoSpecRead, copyUseGoodAIVideoSpecs } = await import("../src/services/api/usegoodai-video-references");
+const { videoReferencePreference, readUseGoodAIVideoSpec, cachedUseGoodAIVideoSpec, cacheUseGoodAIVideoSpecs, beginUseGoodAIVideoSpecRead, copyUseGoodAIVideoSpecs, isUseGoodAIVideoSpecReadCurrent } = await import("../src/services/api/usegoodai-video-references");
 await callScriptsReady;
 beforeEach((t) => {
     const unexpectedNetwork = () => { throw new Error("协议回归禁止真实网络请求"); };
@@ -422,9 +422,28 @@ test("刷新回执优先于旧持久化规格并按发起顺序应用，发布�
     cacheUseGoodAIVideoSpecs([model], new Map([[model.name, forbidden]]), newVersion);
     cacheUseGoodAIVideoSpecs([model], new Map([[model.name, spec]]), oldVersion);
     assert.equal(cachedUseGoodAIVideoSpec(model), forbidden);
+    assert.equal(isUseGoodAIVideoSpecReadCurrent([model], oldVersion), false);
     cacheUseGoodAIVideoSpecs([model], new Map());
     assert.equal(cachedUseGoodAIVideoSpec(model), undefined);
     const published = { ...model };
     copyUseGoodAIVideoSpecs([model], [published]);
     assert.equal(cachedUseGoodAIVideoSpec(published), undefined);
+});
+
+test("后台发布模型对象后，较新懒读回执仍更新当前对象并拒绝已知禁令", async () => {
+    const value = config("usegoodai-video", false);
+    const oldModel = value.channels[0].groups[0].models[0];
+    const oldVersion = beginUseGoodAIVideoSpecRead();
+    let respond!: (value: Map<string, VideoRelaySpec>) => void;
+    catalogReplies.push(() => new Promise((resolve) => { respond = resolve; }));
+    const preparing = prepareVideoGeneration(value, "test", [{ ...image, url: "data:image/png;base64,YQ==" }], { protectVideoMode: true });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    cacheUseGoodAIVideoSpecs([oldModel], new Map([[oldModel.name, spec]]), oldVersion);
+    const published = { ...oldModel };
+    copyUseGoodAIVideoSpecs([oldModel], [published]);
+    useConfigStore.setState({ config: { ...value, channels: [{ ...value.channels[0], groups: [{ ...value.channels[0].groups[0], models: [published] }] }] } });
+    const forbidden = { ...spec, combinations: [{ ...spec.combinations[0], references: { ...spec.combinations[0].references, allow_image_base64: false } }] };
+    respond(new Map([[oldModel.name, forbidden]]));
+    await assert.rejects(preparing, { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
+    assert.equal(cachedUseGoodAIVideoSpec(published), forbidden);
 });

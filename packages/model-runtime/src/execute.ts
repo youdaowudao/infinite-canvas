@@ -5,6 +5,8 @@ import type { ModelExecutionConfig } from "@infinite-canvas/shared/model-executi
 import { builtinCallScripts } from "./call-scripts/builtin.js";
 import { normalizePluginImages, redactReferenceLinks, runScript, type ScriptArgs, type ScriptHost } from "./script.js";
 import { audioPluginBlob, videoPluginResult, type VideoScriptResult } from "./media.js";
+import { useGoodAIImageScript } from "./call-scripts/usegoodai.js";
+import { completeImageContainer } from "./image-data.js";
 
 export type ModelAction = "image" | "audio" | "text" | "video" | "video-query";
 export type SavedCallScripts = { scripts: CallScript[]; removedBuiltinIds: string[]; pluginScripts: CallScript[] };
@@ -91,6 +93,27 @@ export async function executeModel<A extends ModelAction>(run: ModelRun & { acti
     const inputs = await run.inputs?.(signal);
     signal?.throwIfAborted();
     const onDelta = run.onDelta && ((text: string) => { signal?.throwIfAborted(); run.onDelta!(text); });
+    // 仅此内置图片协议按真实字节纠正 MIME；沿用既有 toBlob/toDataUrl 脚本接口。
+    if (action === "image" && run.call.scriptId === useGoodAIImageScript.id && run.call.script === useGoodAIImageScript.source) {
+        const original = host;
+        host = { ...host, toBlob: async (source) => {
+            const blob = await original.toBlob(source);
+            signal?.throwIfAborted();
+            const { ImageType, decode } = await import("imagescript");
+            const bytes = new Uint8Array(await blob.arrayBuffer());
+            const type = ImageType.getType(bytes);
+            // 解码器容忍缺少结束标记；补充容器完整性，避免转存已经截断的原始字节。
+            if (type && ["png", "jpeg", "gif", "webp"].includes(type) && !completeImageContainer(bytes, type)) {
+                throw new ModelExecutionError("MODEL_RESULT_MISSING");
+            }
+            if (type && ["png", "jpeg", "webp", "gif"].includes(type)) {
+                // 校验完整编码，而非仅凭文件头把截断内容当成图片；不增加像素档位限制。
+                await decode(bytes, { maxPixels: Infinity });
+            }
+            signal?.throwIfAborted();
+            return blob.slice(0, blob.size, type ? `image/${type}` : "application/octet-stream");
+        } };
+    }
     let result: unknown;
     try {
         result = await runScript({

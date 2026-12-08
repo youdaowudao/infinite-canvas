@@ -7,11 +7,15 @@ import { isUseGoodAIManagedId } from "../../constant/usegoodai";
 import { defaultCallScriptId } from "../../lib/model-utils";
 import { encodeGroupModel, findGroupModel, findModelGroup, useConfigStore, type AiConfig } from "../../stores/use-config-store";
 import { network } from "../network/runtime";
+import { callScriptSource } from "../../stores/use-call-script-store";
 
 const recoveredSpecs = new WeakMap<ChannelModel, VideoRelaySpec | null>();
 const appliedSpecReads = new WeakMap<ChannelModel, number>();
 let specReadVersion = 0;
 export function beginUseGoodAIVideoSpecRead() { return ++specReadVersion; }
+export function isUseGoodAIVideoSpecReadCurrent(models: ChannelModel[], version: number) {
+    return models.every((model) => version >= (appliedSpecReads.get(model) ?? 0));
+}
 
 export function cacheUseGoodAIVideoSpecs(models: ChannelModel[], specs: ReadonlyMap<string, VideoRelaySpec>, version = beginUseGoodAIVideoSpecRead()) {
     for (const model of models) {
@@ -40,7 +44,8 @@ export function cachedUseGoodAIVideoSpec(model: ChannelModel | undefined) {
 export function getUseGoodAIVideoCatalog(model: ChannelModel | undefined) {
     const defaultScript = model && defaultCallScriptId(model.name, "video");
     const script = model?.scriptId ?? defaultScript;
-    const spec = script === "usegoodai-video" || (network?.kind === "browser" && script === defaultScript) ? cachedUseGoodAIVideoSpec(model) : undefined;
+    if (script && callScriptSource(script) !== "builtin") return { spec: undefined, resolved: false, mainRelay: false, candidate: false };
+    const spec = script === "usegoodai-video" || (network?.kind === "browser" && script === defaultScript && callScriptSource("usegoodai-video") === "builtin") ? cachedUseGoodAIVideoSpec(model) : undefined;
     return { spec, resolved: Boolean(model?.videoSpec) || Boolean(model && recoveredSpecs.has(model)), mainRelay: script === "usegoodai-video" || Boolean(spec), candidate: model?.capability === "video" && network?.kind === "browser" && (script === "usegoodai-video" || script === defaultScript) };
 }
 
@@ -62,8 +67,8 @@ export async function readUseGoodAIVideoSpec(call: ModelCall, signal?: AbortSign
     const target = findModelGroup(useConfigStore.getState().config.channels, call.groupId);
     const model = target?.group.models.find((item) => item.name === call.model);
     if (!target || !model || target.group.apiKey !== call.apiKey) throw new ModelExecutionError("MODEL_CONFIG_MISSING");
-    if (model.videoSpec) return model.videoSpec;
     if (recoveredSpecs.has(model)) return recoveredSpecs.get(model) ?? undefined;
+    if (model.videoSpec) return model.videoSpec;
     if (isUseGoodAIManagedId(call.groupId)) {
         const account = getUseGoodAIAccountSignal();
         signal = signal ? AbortSignal.any([signal, account]) : account;
@@ -79,7 +84,9 @@ export async function readUseGoodAIVideoSpec(call: ModelCall, signal?: AbortSign
     if (!current || current.group.apiKey !== call.apiKey) throw new ModelExecutionError("MODEL_CONFIG_MISSING");
     if (!specs) throw new ModelExecutionError("SCRIPT_REFERENCE_IMAGE_LIMIT", "主站视频规格暂不可用，请稍后重试。");
     const spec = specs.get(call.model);
-    cacheUseGoodAIVideoSpecs([model, ...current.group.models.filter((item) => item.name === call.model)], specs, read);
+    const currentModels = current.group.models.filter((item) => item.name === call.model &&
+        (item === model || !item.videoSpec || appliedSpecReads.has(item)));
+    cacheUseGoodAIVideoSpecs([model, ...currentModels], specs, read);
     return spec;
 }
 

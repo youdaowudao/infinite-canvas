@@ -55,7 +55,7 @@ export async function importAppConfig(file: File) {
     const restoreScripts = () => updateCallScripts((current) => ({ ...current, scripts, removedBuiltinIds }));
     const isWeb = network.kind === "browser";
     if (isWeb) {
-        await updateChannels(config.channels, { waitForSave: true });
+        await updateChannels(config.channels, { waitForSave: true, customScripts: [...scripts, ...useCallScriptStore.getState().pluginScripts] });
         await restoreScripts();
     } else {
         await restoreScripts();

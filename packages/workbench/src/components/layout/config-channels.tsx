@@ -153,10 +153,10 @@ export function ConfigChannels({ signal }: { signal: AbortSignal }) {
                         <ul className="space-y-2 text-sm" aria-label={group.name}>
                             {group.models.map((model) => <li key={model.name} className="flex items-center justify-between gap-2">
                                 <span className="min-w-0 break-all">{model.name}</span>
-                                {model.capability === "text" && <Button type="button" variant="ghost" size="xs" className="shrink-0" aria-label={`${model.name} 选择调用方式`}
+                                <Button type="button" variant="ghost" size="xs" className="shrink-0" aria-label={`${model.name} 选择调用方式`}
                                     onClick={(event) => setCallTarget({ channelId: selectedChannel.id, model, trigger: event.currentTarget })}>
                                     {listCallScripts().find((script) => script.id === model.scriptId)?.name ?? "选择调用方式"}
-                                </Button>}
+                                </Button>
                             </li>)}
                         </ul>
                     </section>)}

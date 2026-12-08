@@ -4,9 +4,11 @@ import { modelCapabilityLabels } from "@workbench/constant/labels";
 import { runScript, type ScriptHost } from "@infinite-canvas/model-runtime/script";
 import { assertCallScript, toModelError } from "@infinite-canvas/model-runtime/execute";
 import { createCallScriptSource } from "@infinite-canvas/model-runtime/call-scripts/template";
-import { useCallScriptStore } from "@workbench/stores/use-call-script-store";
+import { callScriptSource, useCallScriptStore } from "@workbench/stores/use-call-script-store";
 import { normalizeLocalProxyUrl, useConfigStore } from "@workbench/stores/use-config-store";
 import { assertUseGoodAIConnection, markUseGoodAIKeyInvalid } from "@workbench/services/channels/usegoodai";
+import { useGoodAIScriptIssue } from "@workbench/lib/model-utils";
+import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 
 import type { ModelCapability } from "@infinite-canvas/shared/models";
 import type { ModelCall, ModelExecutionConfig } from "@infinite-canvas/shared/model-execution";
@@ -122,6 +124,10 @@ export function createBrowserScriptHost(signal?: AbortSignal, config?: ModelExec
 export async function runModelPlugin<T = unknown>(args: RunPluginArgs): Promise<T> {
     const host = createBrowserScriptHost(args.signal, args.config);
     try {
+        if (network.kind === "browser" && !args.taskId) {
+            const issue = useGoodAIScriptIssue(args.config.model, { id: (args.config as ModelCall).scriptId, source: args.script }, callScriptSource((args.config as ModelCall).scriptId) === "builtin");
+            if (issue) throw new ModelExecutionError("MODEL_PARAMETER_INVALID", issue);
+        }
         if (network.kind === "browser") await assertUseGoodAIConnection(args.config);
         return await runScript<T>(args, {
             ...host,

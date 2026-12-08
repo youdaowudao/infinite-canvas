@@ -1,0 +1,26 @@
+diff --git a/lib/schemas/gif.js b/lib/schemas/gif.js
+index 1d94cf2446ea9da85a2898f4acde3c91b7d02746..853cc00e6e147458269ba8dd9c1662eca486ac47 100644
+--- a/lib/schemas/gif.js
++++ b/lib/schemas/gif.js
+@@ -134,7 +134,7 @@ var textSchema = (0, _.conditional)({
+     blockSize: (0, _uint.readByte)()
+   }, {
+     preData: function preData(stream, result, parent) {
+-      return (0, _uint.readBytes)(parent.text.blockSize)(stream);
++      return (0, _uint.readBytes)(parent.blockSize)(stream);
+     }
+   }, subBlocksSchema]
+ }, function (stream) {
+diff --git a/src/schemas/gif.js b/src/schemas/gif.js
+index 3009c0574b18b691281aa1d57795e865bf79acad..4b5e9efb02d0cb05fecdd997f02862ce97200353 100644
+--- a/src/schemas/gif.js
++++ b/src/schemas/gif.js
+@@ -118,7 +118,7 @@ const textSchema = conditional(
+       { blockSize: readByte() },
+       {
+         preData: (stream, result, parent) =>
+-          readBytes(parent.text.blockSize)(stream),
++          readBytes(parent.blockSize)(stream),
+       },
+       subBlocksSchema,
+     ],

@@ -16,3 +16,5 @@ minimumReleaseAgeExclude:
   - '@ai-sdk/openai@4.0.104'
   - '@ai-sdk/provider-utils@5.0.70'
   - ai@7.0.155
+patchedDependencies:
+  js-binary-schema-parser@2.0.3: patches/js-binary-schema-parser@2.0.3.patch

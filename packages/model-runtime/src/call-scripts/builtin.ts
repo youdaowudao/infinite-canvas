@@ -8,7 +8,7 @@ import { klingScripts } from "./kling.js";
 import { viduScripts } from "./vidu.js";
 import { hailuoScripts } from "./hailuo.js";
 import { xaiScripts } from "./xai.js";
-import { useGoodAIVideoScript } from "./usegoodai.js";
+import { useGoodAIImageScript, useGoodAIVideoScript } from "./usegoodai.js";
 import { grok2apiScripts } from "./grok2api.js";
 import type { CallScript } from "@infinite-canvas/shared/models";
 
@@ -25,5 +25,6 @@ export const builtinCallScripts: CallScript[] = [
     ...hailuoScripts,
     ...xaiScripts,
     ...grok2apiScripts,
+    useGoodAIImageScript,
     useGoodAIVideoScript,
 ];

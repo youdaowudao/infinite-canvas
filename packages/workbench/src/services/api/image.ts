@@ -1,7 +1,7 @@
 import { nanoid } from "nanoid";
 
 import { channelWrites, resolveModelRequestConfig, type AiConfig } from "@workbench/stores/use-config-store";
-import { callScriptsReady } from "@workbench/stores/use-call-script-store";
+import { callScriptsReady, callScriptSource } from "@workbench/stores/use-call-script-store";
 import { models } from "./models/runtime";
 import type { ModelRequestOptions } from "./models/types";
 import { DEFAULT_IMAGE_WAIT_MS, modelTimingMs } from "@infinite-canvas/shared/model-execution";
@@ -21,7 +21,8 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
     await Promise.all([callScriptsReady, channelWrites.flush()]);
     const model = config.model || config.imageModel;
     let requestConfig = resolveModelRequestConfig(config, model);
-    const editScript = useGoodAIImageEditScript(requestConfig, references.length > 0, network.kind === "browser");
+    const editScript = callScriptSource(requestConfig.scriptId) === "builtin" && callScriptSource("openai-image") === "builtin"
+        ? useGoodAIImageEditScript(requestConfig, references.length > 0, network.kind === "browser") : undefined;
     if (editScript && requestConfig.scriptId !== editScript) requestConfig = resolveModelRequestConfig(config, model, editScript);
     const result = await models.generateImages({
         call: requestConfig,

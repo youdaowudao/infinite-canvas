@@ -7,7 +7,7 @@ import type { VideoModelRequest } from "@infinite-canvas/shared/model-execution"
 import { normalizeVideoSeconds, computeVideoSize, inferVideoRatio, parsePixelSize, parseAspectRatio, parseVideoResolution, isVideoResolution } from "@workbench/lib/media-size";
 import { readMediaBlob, uploadMediaFile, type UploadedFile } from "@workbench/services/file-storage";
 import { boolConfig, channelWrites, encodeGroupModel, findGroupModel, resolveModelRequestConfig, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
-import { callScriptsReady } from "@workbench/stores/use-call-script-store";
+import { callScriptsReady, callScriptSource } from "@workbench/stores/use-call-script-store";
 import { models } from "./models/runtime";
 import { network } from "@workbench/services/network/runtime";
 import { defaultCallScriptId } from "@workbench/lib/model-utils";
@@ -82,7 +82,7 @@ export async function prepareVideoGeneration(config: AiConfig, prompt: string, r
                 const catalog = getUseGoodAIVideoCatalog(currentModel);
                 if (currentModel !== item && !catalog.resolved) throw new Error("VIDEO_CATALOG_CHANGED");
                 const latest = catalog.resolved ? catalog.spec : currentModel === item ? spec : undefined;
-                const effectiveScript = latest && (current.scriptId === "usegoodai-video" || current.scriptId === defaultCallScriptId(current.model, "video")) ? "usegoodai-video" : current.scriptId;
+                const effectiveScript = latest && callScriptSource(current.scriptId) === "builtin" && callScriptSource("usegoodai-video") === "builtin" && (current.scriptId === "usegoodai-video" || current.scriptId === defaultCallScriptId(current.model, "video")) ? "usegoodai-video" : current.scriptId;
                 if (effectiveScript !== requestConfig.scriptId) throw new Error("VIDEO_ROUTE_CHANGED");
                 if (latest) {
                     const mismatch = videoCatalogMismatch(latest, resolution, duration, { images: references.length, videos: options?.videos?.length ?? 0, audios: options?.audios?.length ?? 0 }, mode, true);
@@ -99,7 +99,7 @@ export async function prepareVideoGeneration(config: AiConfig, prompt: string, r
     };
     const item = findGroupModel(options?.protectVideoMode ? useConfigStore.getState().config : config, model)?.model;
     let spec = cachedUseGoodAIVideoSpec(item);
-    if (network.kind === "browser") {
+    if (network.kind === "browser" && callScriptSource(requestConfig.scriptId) === "builtin") {
         if (item && (requestConfig.scriptId === "usegoodai-video" || requestConfig.scriptId === defaultCallScriptId(item.name, "video"))) {
             if (!spec) {
                 try { spec = await readUseGoodAIVideoSpec(requestConfig, options?.signal); }
@@ -113,23 +113,24 @@ export async function prepareVideoGeneration(config: AiConfig, prompt: string, r
                 if (currentModel !== item && !currentCatalog.resolved) throw new ModelExecutionError("SCRIPT_REFERENCE_UPLOAD_FAILED", "模型目录已更新，本次未提交。请重新生成以核实当前规格。");
                 if (currentCatalog.resolved || currentModel !== item) spec = currentCatalog.spec;
             }
-            if (spec) requestConfig = resolveModelRequestConfig(config, model, "usegoodai-video");
+            if (spec && callScriptSource("usegoodai-video") === "builtin") requestConfig = resolveModelRequestConfig(config, model, "usegoodai-video");
         }
     }
+    const mainRelay = requestConfig.scriptId === "usegoodai-video" && callScriptSource(requestConfig.scriptId) === "builtin";
     const seconds = normalizeVideoSeconds(config.videoSeconds);
     const duration = Number(seconds);
-    if (!Number.isFinite(duration) || duration <= 0 || (requestConfig.scriptId === "usegoodai-video" && !Number.isInteger(duration))) {
-        throw new ModelExecutionError("MODEL_PARAMETER_INVALID", requestConfig.scriptId === "usegoodai-video" ? "主站视频接口的秒数须为正整数。" : "视频时长须为正数。");
+    if (!Number.isFinite(duration) || duration <= 0 || (mainRelay && !Number.isInteger(duration))) {
+        throw new ModelExecutionError("MODEL_PARAMETER_INVALID", mainRelay ? "主站视频接口的秒数须为正整数。" : "视频时长须为正数。");
     }
     const ratio = inferVideoRatio(config.size);
     const resolution = normalizeVideoResolution(config.vquality);
     const requestedMode = normalizeUseGoodAIVideoMode(config.videoMode);
-    const mode = requestConfig.scriptId === "usegoodai-video" ? requestedMode : resolveVideoMode(config.videoMode, references.length);
+    const mode = mainRelay ? requestedMode : resolveVideoMode(config.videoMode, references.length);
     if (options?.protectVideoMode || options?.strictVideoMode) {
         const reason = videoScriptMismatch(requestConfig.scriptId, requestedMode, { images: references.length, videos: options?.videos?.length ?? 0, audios: options?.audios?.length ?? 0 }, options?.strictVideoMode);
         if (reason) throw new ModelExecutionError("MODEL_PARAMETER_INVALID", `${reason}。本次未提交。`);
     }
-    if (requestConfig.scriptId === "usegoodai-video") {
+    if (mainRelay) {
         const mismatch = videoCatalogMismatch(spec, resolution, duration, { images: references.length, videos: options?.videos?.length ?? 0, audios: options?.audios?.length ?? 0 }, mode, options?.protectVideoMode);
         if (mismatch) throw new ModelExecutionError("MODEL_PARAMETER_INVALID", mismatch);
     }
@@ -138,10 +139,10 @@ export async function prepareVideoGeneration(config: AiConfig, prompt: string, r
         images: references.map((image) => ({ url: image.url || image.dataUrl, storageKey: image.storageKey })),
         videos: options?.videos?.map((video) => ({ url: video.url, storageKey: video.storageKey })),
         audios: options?.audios?.map((audio) => ({ url: audio.url, storageKey: audio.storageKey })),
-        options: { pollIntervalMs: modelTimingMs(Number(config.videoPollSeconds) * 1000, DEFAULT_VIDEO_POLL_MS), seconds, size: normalizeVideoSize(config.size, config.vquality), resolution, ratio: ratio === "auto" && requestConfig.scriptId !== "usegoodai-video" ? "16:9" : ratio, generateAudio: boolConfig(config.videoGenerateAudio, true), watermark: boolConfig(config.videoWatermark, false), mode: options?.protectVideoMode && requestConfig.scriptId === "openai-video" ? "reference" : mode },
+        options: { pollIntervalMs: modelTimingMs(Number(config.videoPollSeconds) * 1000, DEFAULT_VIDEO_POLL_MS), seconds, size: normalizeVideoSize(config.size, config.vquality), resolution, ratio: ratio === "auto" && !mainRelay ? "16:9" : ratio, generateAudio: boolConfig(config.videoGenerateAudio, true), watermark: boolConfig(config.videoWatermark, false), mode: options?.protectVideoMode && requestConfig.scriptId === "openai-video" ? "reference" : mode },
     };
     const actualMode = requestConfig.scriptId === "openai-video" ? "reference" : mode;
-    if (options?.protectVideoMode && requestConfig.scriptId === "usegoodai-video") {
+    if (options?.protectVideoMode && mainRelay) {
         validateUseGoodAIReferences(spec, references.map((image) => image.storageKey ? "" : image.url || image.dataUrl || ""), options.videos?.length ?? 0, options.audios?.length ?? 0, request.options, true);
     }
     if (options?.protectVideoMode) assertCurrent();

@@ -9,10 +9,11 @@ import { Dialog, DropdownMenu } from "radix-ui";
 import { useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
-import { defaultCallScriptId } from "@workbench/lib/model-utils";
+import { defaultCallScriptId, useGoodAIScriptIssue } from "@workbench/lib/model-utils";
+import { network } from "@workbench/services/network/runtime";
 import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
 import { createCallScriptSource } from "@infinite-canvas/model-runtime/call-scripts/template";
-import { callScriptsReady, listCallScripts, useCallScriptStore } from "@workbench/stores/use-call-script-store";
+import { callScriptsReady, callScriptSource, listCallScripts, useCallScriptStore } from "@workbench/stores/use-call-script-store";
 import { useConfigStore } from "@workbench/stores/use-config-store";
 import { modelCapabilities, type CallScript, type ModelCapability } from "@infinite-canvas/shared/models";
 import { ModelScriptEditor } from "./model-script-editor";
@@ -58,10 +59,13 @@ export function ModelCallSelectModal({ model, trigger, onSelect, onClose, lockCa
         }
     }, [editing, panel]);
     const options = listCallScripts(saved, removedBuiltinIds, pluginScripts);
-    const sourceOf = (id: string) => builtinCallScripts.some((item) => item.id === id) ? "builtin" : pluginScripts.some((item) => item.id === id) ? "plugin" : "custom";
+    const sourceOf = callScriptSource;
     const selected = model.scriptId ?? defaultCallScriptId(model.name, model.capability);
     const current = options.find((option) => option.id === selected && option.capability === model.capability);
-    const visible = options.filter((option) => option.capability === capability && (category === "all" || sourceOf(option.id) === category) && `${option.name} ${option.description}`.toLowerCase().includes(search.toLowerCase()));
+    const issue = network.kind === "browser" ? useGoodAIScriptIssue(model.name, current, current && sourceOf(current.id) === "builtin") : undefined;
+    const visible = options.filter((option) => option.capability === capability &&
+        (network.kind !== "browser" || !useGoodAIScriptIssue(model.name, option, sourceOf(option.id) === "builtin")) &&
+        (category === "all" || sourceOf(option.id) === category) && `${option.name} ${option.description}`.toLowerCase().includes(search.toLowerCase()));
 
     const exportScripts = async (scripts: CallScript[]) => {
         setTransferring(true);
@@ -124,6 +128,8 @@ export function ModelCallSelectModal({ model, trigger, onSelect, onClose, lockCa
                             if (dismissed.current && trigger.isConnected && (document.activeElement === document.body || event.currentTarget instanceof HTMLElement && event.currentTarget.contains(document.activeElement))) trigger.focus({ preventScroll: true });
                         }}>
                         <Dialog.Close aria-label="关闭" className="absolute top-3 right-3 grid size-8 cursor-pointer place-items-center rounded text-(--channel-tertiary) hover:bg-muted hover:text-foreground"><X aria-hidden className="size-4" /></Dialog.Close>
+                        {issue && <p role="status" className="mb-2 text-sm text-(--channel-secondary)">{issue}</p>}
+                        {network.kind === "browser" && capability === "video" && <p className="mb-2 text-xs text-(--channel-secondary)">默认视频协议与通用视频在重连时按主站目录更新；其他手选协议保留。默认协议在目录声明中继时使用通用视频。</p>}
                         <header className="mb-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 pr-8">
                             <div className="flex min-w-48 flex-1 items-center gap-3">
                                 <Dialog.Title className="shrink-0 text-base leading-6 font-semibold">选择调用方式</Dialog.Title>

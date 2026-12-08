@@ -26,6 +26,7 @@ export function updateCallScripts(change: (current: ScriptDirectory) => ScriptDi
         const next = { pluginScripts: current.pluginScripts, ...change(current) };
         await storage.state.setItem(directoryKey, JSON.stringify({ state: next, version: 1 }));
         useCallScriptStore.setState(next);
+        callScriptsLoaded = true;
     });
     callScriptsSaved = saved;
     void saved.catch(() => {
@@ -54,10 +55,14 @@ export const useCallScriptStore = create<CallScriptStore>(() => ({
     }),
 }));
 
+export let callScriptsLoaded = false;
 export const callScriptsReady = storage.state.getItem<string>(directoryKey).then((value) => {
-    if (!value) return;
-    const record = JSON.parse(value) as { state: ScriptDirectory; version: number };
-    if (record.version === 1) useCallScriptStore.setState(record.state);
+    if (value) {
+        const record = JSON.parse(value) as { state: ScriptDirectory; version: number };
+        if (record.version !== 1 || !Array.isArray(record.state?.scripts) || !Array.isArray(record.state?.removedBuiltinIds)) return;
+        useCallScriptStore.setState(record.state);
+    }
+    callScriptsLoaded = true;
 });
 export let callScriptsSaved = callScriptsReady;
 
@@ -66,5 +71,12 @@ export function setPluginCallScripts(pluginScripts: CallScript[]) {
 }
 
 export function listCallScripts(saved: CallScript[] = useCallScriptStore.getState().scripts, removedBuiltinIds: string[] = useCallScriptStore.getState().removedBuiltinIds, pluginScripts: CallScript[] = useCallScriptStore.getState().pluginScripts): CallScript[] {
-    return [...builtinCallScripts.filter((script) => !removedBuiltinIds.includes(script.id)), ...pluginScripts, ...saved];
+    // 与 executeModel 一致：用户脚本优先于插件，插件优先于内置；保留目录展示顺序。
+    return [...new Map([...builtinCallScripts.filter((script) => !removedBuiltinIds.includes(script.id)), ...pluginScripts, ...saved].map((script) => [script.id, script])).values()];
+}
+
+export function callScriptSource(id: string) {
+    const state = useCallScriptStore.getState();
+    return state.scripts.some((script) => script.id === id) ? "custom"
+        : state.pluginScripts.some((script) => script.id === id) ? "plugin" : "builtin";
 }

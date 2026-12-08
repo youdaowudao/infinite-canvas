@@ -48,6 +48,7 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const dimensions = readMediaDimensions(activeSize, selectedScale, selectedRatio);
     const selectedModel = findGroupModel(config, config.model)?.model;
     const scriptId = (selectedModel?.capability === "image" ? selectedModel : findGroupModel(config, config.imageModel)?.model)?.scriptId;
+    const ratioProtocol = scriptId === "gemini-image" || scriptId === "usegoodai-responses-image";
     const options = normalizeGenerationOptions(config.generationOptions);
     const qualityList = visibleOptions(options.quality, quality);
     const scaleList = visibleOptions(options.imageScale, selectedScale);
@@ -102,7 +103,7 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                             </span>
                         </div>
                     </div>
-                    {scriptId === "gemini-image" ? <p className="text-xs" style={{ color: theme.node.muted }}>此协议使用比例与分辨率档名；手动像素仅用于比例，未选择档名时由服务决定分辨率。</p> : null}
+                    {ratioProtocol ? <p className="text-xs" style={{ color: theme.node.muted }}>此协议使用比例与分辨率档名；手动像素仅用于比例，未选择档名时由服务决定分辨率。</p> : null}
                     <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2.5">
                         <DimensionInput prefix="W" value={dimensions.width} disabled={false} theme={theme} alignToStep={snapDimensionToStep} onChange={(value) => updateDimension("width", value)} />
                         <ArrowLeftRight className="size-4 opacity-45" aria-hidden="true" />
@@ -118,7 +119,7 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         </OptionPill>
                     ))}
                 </div>
-                {selectedRatio === "auto" && selectedScale !== "auto" && scriptId !== "gemini-image" ? <p className="text-xs" style={{ color: theme.node.muted }}>自动比例不指定像素尺寸；按像素请求的协议由服务决定尺寸。</p> : null}
+                {selectedRatio === "auto" && selectedScale !== "auto" && !ratioProtocol ? <p className="text-xs" style={{ color: theme.node.muted }}>自动比例不指定像素尺寸；按像素请求的协议由服务决定尺寸。</p> : null}
                 <OptionValueInput label="自定义图片分辨率" value={selectedScale} theme={theme} valid={isMediaScale} onCommit={selectScale} />
             </div>
             {fixedRatio ? null : <div className="space-y-2.5">

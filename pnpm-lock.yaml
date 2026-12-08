@@ -181,6 +181,9 @@ settings:
 overrides:
   fumadocs-core@16.9.3>mdast-util-to-markdown: 2.1.2
 
+patchedDependencies:
+  js-binary-schema-parser@2.0.3: 9366a8c9f96d3b66585daaca73d6dbcf3f608999c4df7efffa1563fa854a71f2
+
 importers:
 
   .:
@@ -409,12 +412,21 @@ importers:
       axios:
         specifier: ^1.16.0
         version: 1.20.0(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
+      data-uri-to-buffer:
+        specifier: 6.0.2
+        version: 6.0.2
       eventsource-parser:
         specifier: ^3.1.0
         version: 3.1.1
+      imagescript:
+        specifier: 3.20.3
+        version: 3.20.3
       ipaddr.js:
         specifier: ^2.5.0
         version: 2.5.0
+      js-binary-schema-parser:
+        specifier: 2.0.3
+        version: 2.0.3(patch_hash=9366a8c9f96d3b66585daaca73d6dbcf3f608999c4df7efffa1563fa854a71f2)
       marked:
         specifier: 18.1.0
         version: 18.1.0
@@ -604,6 +616,9 @@ importers:
       ai:
         specifier: ^7.0.155
         version: 7.0.155(zod@3.25.76)
+      axios:
+        specifier: ^1.20.0
+        version: 1.20.0(debug@4.4.3(supports-color@7.2.0))(supports-color@7.2.0)
       copy-to-clipboard:
         specifier: ^4.0.2
         version: 4.0.2
@@ -704,6 +719,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^5.2.0
         version: 5.2.0(supports-color@7.2.0)(vite@7.3.7(@types/node@20.19.43)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.15))
+      fake-indexeddb:
+        specifier: ^6.2.9
+        version: 6.2.9
       tsx:
         specifier: ^4.19.0
         version: 4.23.15
@@ -3928,6 +3946,10 @@ packages:
   csstype@3.2.3:
     resolution: {integrity: sha512-z1HGKcYy2xA8AGQfwrn0PAy+PB7X/GSj3UVJW9qKyn43xWa+gl5nXmU4qqLMRzWVLFC8KusUX8T/0kCiOYpAIQ==}
 
+  data-uri-to-buffer@6.0.2:
+    resolution: {integrity: sha512-7hvf7/GW8e86rW0ptuwS3OcBGDjIi6SZva7hCyWC0yYry2cOPmLIjXAUHI6DK2HsnwJd9ifmt57i8eV2n4YNpw==}
+    engines: {node: '>= 14'}
+
   date-fns-jalali@4.1.0-0:
     resolution: {integrity: sha512-hTIP/z+t+qKwBDcmmsnmjWTduxCg+5KfdqWQvb2X/8C9+knYY6epN/pfxdDuyVlSVeFz0sM5eEfwIUQ70U4ckg==}
 
@@ -4249,6 +4271,10 @@ packages:
 
   extend@3.0.2:
     resolution: {integrity: sha512-fjquC59cD7CyW6urNXK0FBufkZcoiGG80wTuPujX590cB5Ttln20E2UB4S/WARVqhXffZl2LNgS+gQdPIIim/g==}
+
+  fake-indexeddb@6.2.9:
+    resolution: {integrity: sha512-riYRHgdGy2MzV5yqahreP5RmPUFNSQqQvJo1NfJri+p3OjBE9x1wF4xx1Ibvr47AZEjHOsBUVSLl5ihaGkmEWg==}
+    engines: {node: '>=18'}
 
   fast-deep-equal@3.1.3:
     resolution: {integrity: sha512-f3qQ9oQy9j2AhBe/H9VC91wLmKBCCU/gDOnKNAYG5hswO7BLKj09Hc5HYNz9cGI++xlpDCIgDaitVs03ATR84Q==}
@@ -4665,6 +4691,10 @@ packages:
     resolution: {integrity: sha512-wCBiZ77u1tuWde6G/nfOtLaCTYcFDU5yCzARzK10y+rLhzYoL7a7yEemcopcc2Mzow7gZOIjnV2ym1NYmdiJOQ==}
     engines: {node: '>= 4'}
 
+  imagescript@3.20.3:
+    resolution: {integrity: sha512-CtztzjiEPnaQDUR+Nk5OJT6lKsYRCGsIEdXKSmbEh/KJuBntjx/IDBRu4wuYf/2V3FRIJ9DUxCRLsf0mkJW2XQ==}
+    engines: {node: '>=22.13.0'}
+
   immediate@3.0.6:
     resolution: {integrity: sha512-XXOFtyqDjNDAQxVfYxuF7g9Il/IbWmmlQg2MYKOH8ExIT1qg6xc4zyS3HaEEATgs1btfzxq15ciUiY7gjSXRGQ==}
 
@@ -4830,6 +4860,9 @@ packages:
 
   jose@6.2.12:
     resolution: {integrity: sha512-9NiFmJEex0sy2Dk58j2UGBSHgUs2ypF9eZSu4L6vjOX3Dp96Sw1F3uL+H+D1sx02jZZdzUT0HgvCy59CuvXcWw==}
+
+  js-binary-schema-parser@2.0.3:
+    resolution: {integrity: sha512-xezGJmOb4lk/M1ZZLTR/jaBHQ4gG/lqQnJqdIv4721DMggsa1bDVlHXNeHYogaIEHD9vCRv0fcL4hMA+Coarkg==}
 
   js-tokens@4.0.0:
     resolution: {integrity: sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ==}
@@ -10466,6 +10499,8 @@ snapshots:
 
   csstype@3.2.3: {}
 
+  data-uri-to-buffer@6.0.2: {}
+
   date-fns-jalali@4.1.0-0: {}
 
   date-fns@4.4.0: {}
@@ -10875,6 +10910,8 @@ snapshots:
       - supports-color
 
   extend@3.0.2: {}
+
+  fake-indexeddb@6.2.9: {}
 
   fast-deep-equal@3.1.3: {}
 
@@ -11366,6 +11403,8 @@ snapshots:
 
   ignore@7.0.14: {}
 
+  imagescript@3.20.3: {}
+
   immediate@3.0.6: {}
 
   import-fresh@3.3.1:
@@ -11477,6 +11516,8 @@ snapshots:
   jiti@2.7.0: {}
 
   jose@6.2.12: {}
+
+  js-binary-schema-parser@2.0.3(patch_hash=9366a8c9f96d3b66585daaca73d6dbcf3f608999c4df7efffa1563fa854a71f2): {}
 
   js-tokens@4.0.0: {}
 
