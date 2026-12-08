@@ -151,6 +151,7 @@ export function createProjectData(owner: string, packageName: string, binding: S
             const project = useCanvasStore.getState().openProject(id);
             if (!project) throw new PluginError("PLUGIN_PROJECT_CHANGED");
             return { records: project.pluginDomains ?? [], commit(record, before, onDispatch) {
+                assertProject();
                 const current = useCanvasStore.getState().openProject(id);
                 if (!current) throw new PluginError("PLUGIN_PROJECT_CHANGED");
                 if (current.pluginDomains?.find((item) => item.owner === owner && item.domain === record.domain) !== before) throw new PluginError("PLUGIN_CONFLICT");

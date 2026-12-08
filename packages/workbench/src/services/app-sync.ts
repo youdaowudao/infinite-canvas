@@ -4,7 +4,7 @@ import { canvasDocumentSchema, type CanvasDocument } from "@infinite-canvas/shar
 import { applyOps } from "@infinite-canvas/shared/canvas/ops/apply";
 import { mapCanvasResources, mapWorkResources } from "@infinite-canvas/shared/canvas/ops/archive-resources";
 import { PluginError } from "@infinite-canvas/shared/plugins";
-import { chatSyncRecordSchema, sameChatSyncRecord, sameWorkOwner, sameWorkSyncRecord, StorageError, workSyncRecordSchema, type ChatSyncRecord, type WorkSyncRecord } from "@infinite-canvas/shared/storage-data";
+import { chatSyncRecordSchema, sameCanvasGraphContent, sameChatSyncRecord, sameWorkOwner, sameWorkSyncRecord, StorageError, workSyncRecordSchema, type ChatSyncRecord, type WorkSyncRecord } from "@infinite-canvas/shared/storage-data";
 import { chatImageKeys } from "@infinite-canvas/shared/chat";
 import { archiveResourceId, type ArchiveResource } from "@infinite-canvas/shared/work-archive";
 import { serializeAsset } from "@workbench/lib/asset-utils";
@@ -62,12 +62,23 @@ const canvas: Domain<CanvasDocument> = {
         return refs;
     },
     time: (project) => Date.parse(project.updatedAt),
+    same: (a, b) => a.id === b.id && a.title === b.title && a.createdAt === b.createdAt && a.updatedAt === b.updatedAt &&
+        a.schemaVersion === b.schemaVersion && sameCanvasGraphContent(a, b),
     async apply(records, deleted, remoteIds, before) {
         const state = useCanvasStore.getState();
         if (state.projects !== before.records || state.deletedProjects !== before.deleted) throw new PluginError("PLUGIN_CONFLICT");
         const projects = records.map((record) => {
             if (!remoteIds.has(record.id)) return record as CanvasProject;
-            const { viewport, backgroundMode, showImageInfo } = state.openProject(record.id) ?? initialPreferences;
+            const current = state.openProject(record.id);
+            const { viewport, backgroundMode, showImageInfo } = current ?? initialPreferences;
+            if (current) {
+                try {
+                    // 同一图的远端时间与名称可以更新，现场任务和内存历史继续沿用原图。
+                    if (sameCanvasGraphContent(canvas.portable(current), record)) return { ...record, nodes: current.nodes, connections: current.connections, pluginDomains: current.pluginDomains, viewport, backgroundMode, showImageInfo };
+                } catch (error) {
+                    if (!(error instanceof Error) || error.message !== "ARCHIVE_RESOURCE_MISSING") throw error;
+                }
+            }
             return { ...record, viewport, backgroundMode, showImageInfo };
         });
         state.replaceProjects(projects, deleted);

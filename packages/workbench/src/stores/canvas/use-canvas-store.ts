@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { nanoid } from "nanoid";
 import type { StorageAdapter, StorageCollection } from "@infinite-canvas/shared/storage";
 import { canvasDocumentSchema, type CanvasDocument, type PluginProjectDomainRecord } from "@infinite-canvas/shared/canvas/schema/canvas";
-import { serializeCanvasDocument, StorageError } from "@infinite-canvas/shared/storage-data";
+import { sameCanvasGraphContent, serializeCanvasDocument, StorageError } from "@infinite-canvas/shared/storage-data";
 import { PluginError } from "@infinite-canvas/shared/plugins";
 import { readonlySnapshot } from "@infinite-canvas/plugin-sdk/readonly-snapshot";
 import type { CanvasChangeSource } from "@infinite-canvas/plugin-sdk";
@@ -185,7 +185,7 @@ export function createCanvasStore(projects: StorageAdapter["projects"], preferen
         if (!store.getState().openProject(id) || !snapshot?.project?.pluginDomains?.includes(record)) throw new StorageError("STORAGE_UNAVAILABLE");
         await flushProject(id, snapshot);
     }
-    function savePreferences(key: string, value: PreferenceValue) {
+    function savePreferences(key: string, value: PreferenceValue, notifyStatus = true) {
         if (key !== "deletedProjects" && dirtyPreferences.get(key) !== value) latest.set(key, ++sequence);
         dirtyPreferences.set(key, value);
         if (failedPreferences.get(key) === value) failedPreferences.delete(key);
@@ -207,7 +207,7 @@ export function createCanvasStore(projects: StorageAdapter["projects"], preferen
             }
         });
         pendingPreferences.set(key, { value, promise: write });
-        refreshPreferenceStatus(key);
+        if (notifyStatus) refreshPreferenceStatus(key);
         const release = () => {
             if (pendingPreferences.get(key)?.promise === write) pendingPreferences.delete(key);
             refreshPreferenceStatus(key);
@@ -215,20 +215,21 @@ export function createCanvasStore(projects: StorageAdapter["projects"], preferen
         void write.then(release, release);
         return write;
     }
-    function saveDeletedProjects(previous: CanvasDeletedProject[], next: CanvasDeletedProject[]) {
+    function stageDeletedProjects(previous: CanvasDeletedProject[], next: CanvasDeletedProject[]) {
         const before = new Map(previous.map((item) => [item.id, item.deletedAt]));
         const after = new Map(next.map((item) => [item.id, item.deletedAt]));
-        let changed = false;
+        const changed: string[] = [];
         for (const id of new Set([...before.keys(), ...after.keys()])) {
             const time = after.get(id);
             if (before.get(id) !== time) {
-                if (projects.deleteProject && time !== undefined) schedule(id, null, undefined, time);
+                if (projects.deleteProject && time !== undefined) schedule(id, null, undefined, time, false);
                 else latest.set(id, ++sequence);
                 if (!projects.tombstones) deletionTargets.add(id);
-                changed = true;
+                changed.push(id);
             }
         }
-        if (changed && !projects.tombstones) void savePreferences("deletedProjects", next).catch(() => undefined);
+        if (changed.length && !projects.tombstones) void savePreferences("deletedProjects", next, false).catch(() => undefined);
+        return changed;
     }
     async function flushAccepted(id?: string, retryFailed = true) {
         const attemptedProjects = new Set<ProjectWrite>();
@@ -487,22 +488,35 @@ export function createCanvasStore(projects: StorageAdapter["projects"], preferen
             }
         },
         replaceProjects(next, deletedProjects = []) {
-            if (Object.keys(get().projectDeletions).length) throw new StorageError("STORAGE_UNAVAILABLE");
-            const { projects: current, deletedProjects: previous } = get();
+            const state = get();
+            if (Object.keys(state.projectDeletions).length) throw new StorageError("STORAGE_UNAVAILABLE");
+            const { projects: current, deletedProjects: previous } = state;
             const keeping = new Set(next.map((item) => item.id));
             const removing = current.filter((project) => !keeping.has(project.id));
-            const prior = new Set(current);
+            const prior = new Map(current.map((project) => [project.id, project]));
             const markers = new Map(deletedProjects.map((item) => [item.id, item.deletedAt]));
-            set({ projects: next, deletedProjects });
-            saveDeletedProjects(previous, deletedProjects);
+            const changed = new Set(stageDeletedProjects(previous, deletedProjects));
+            const reloads = { ...state.reloads };
             for (const { id } of removing) {
-                if (!projects.deleteProject || !markers.has(id)) schedule(id, null, undefined, markers.get(id));
+                if (!projects.deleteProject || !markers.has(id)) schedule(id, null, undefined, markers.get(id), false);
+                reloads[id] = (reloads[id] ?? 0) + 1;
+                changed.add(id);
             }
-            next.forEach((project) => {
-                if (prior.has(project)) return;
-                schedule(project.id, project);
-                void savePreferences(project.id, { viewport: project.viewport, backgroundMode: project.backgroundMode, showImageInfo: project.showImageInfo }).catch(() => undefined);
-            });
+            for (const project of next) {
+                const { id, viewport, backgroundMode, showImageInfo } = project;
+                const old = prior.get(id);
+                if (old === project) continue;
+                schedule(id, project, undefined, undefined, false);
+                changed.add(id);
+                if (!old || old.viewport !== viewport || old.backgroundMode !== backgroundMode || old.showImageInfo !== showImageInfo) {
+                    void savePreferences(id, { viewport, backgroundMode, showImageInfo }, false).catch(() => undefined);
+                }
+                if (old && !sameCanvasGraphContent(old, project)) {
+                    reloads[id] = (reloads[id] ?? 0) + 1;
+                }
+            }
+            const statuses = Object.fromEntries([...changed].map((id) => [id, saveStatus(id)]));
+            set({ projects: next, deletedProjects, reloads, saveStatus: { ...state.saveStatus, ...statuses } });
         },
         updateProject(id, patch, commit) {
             const current = get().openProject(id);

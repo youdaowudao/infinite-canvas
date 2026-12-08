@@ -9,7 +9,7 @@ import { hostContext } from "./host-actions";
 
 export async function setCanvasPreferences(session: CanvasSession, patch: { backgroundMode?: "dots" | "lines" | "blank"; showImageInfo?: boolean }) {
     const store = useCanvasStore.getState();
-    if (!store.openProject(session.projectId)) throw new PluginError("PLUGIN_PROJECT_CHANGED");
+    session.assertActive();
     store.updateProject(session.projectId, patch);
     await hostContext(session).canvas!.flush();
 }

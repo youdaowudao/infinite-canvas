@@ -24,7 +24,7 @@ export type CanvasGenerationHistory = {
 type HistoryEntry = { edit: CanvasHistoryEdit; generation?: CanvasGenerationHistory };
 type History = { past: HistoryEntry[]; future: HistoryEntry[] };
 type TransactionOptions = CanvasTransactionOptions & { source: CanvasChangeSource; generation?: { owner: AbortSignal; nodeId: string; slotId?: string } };
-type SessionOptions = { project: Pick<CanvasProject, "id" | "nodes" | "connections" | "viewport">; store: Pick<CanvasStore, "openProject" | "updateProject" | "flush" | "subscribeSaves">; signal?: AbortSignal };
+type SessionOptions = { project: Pick<CanvasProject, "id" | "nodes" | "connections" | "viewport">; store: Pick<CanvasStore, "openProject" | "updateProject" | "flush" | "subscribeSaves">; signal?: AbortSignal; isCurrent?: () => boolean };
 type TaskTargetChanges = { removedNodeIds?: readonly string[]; removedSlots?: readonly RemovedCanvasTaskSlot[] };
 type SessionEvents = CanvasSessionEvents & { "task-targets.changed": TaskTargetChanges & { revision: number; nodes: CanvasGraph["nodes"] } };
 const selectionSchema = z.object({ nodeIds: z.array(z.string()), connectionId: z.string().nullable() }).strict();
@@ -66,8 +66,8 @@ export class CanvasSession implements PublicCanvasSession {
         }
     }
 
-    private assertActive() {
-        if (this.signal.aborted || !this.options.store.openProject(this.projectId)) throw new PluginError("PLUGIN_PROJECT_CHANGED");
+    assertActive() {
+        if (this.signal.aborted || this.options.isCurrent?.() === false || !this.options.store.openProject(this.projectId)) throw new PluginError("PLUGIN_PROJECT_CHANGED");
     }
 
     getSnapshot = () => { this.assertActive(); return this.snapshot; };
@@ -350,6 +350,7 @@ export class CanvasSession implements PublicCanvasSession {
         if (this.viewportTimer === undefined) return;
         clearTimeout(this.viewportTimer);
         this.viewportTimer = undefined;
+        if (this.signal.aborted || this.options.isCurrent?.() === false) return;
         this.options.store.updateProject(this.projectId, { viewport: this.snapshot.viewport });
     }
 

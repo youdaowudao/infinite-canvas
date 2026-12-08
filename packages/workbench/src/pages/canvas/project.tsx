@@ -103,15 +103,16 @@ export default function CanvasPage() {
     const { deleteProjects } = useCanvasProjectActions(`canvas-deletion:${projectId}`);
     const [opened, setOpened] = useState<{ project: CanvasProject; session: CanvasSession; reloadVersion: number } | null>(null);
     useEffect(() => {
-        if (!hydrated || deletionStatus) return;
+        const isCurrent = () => (useCanvasStore.getState().reloads[projectId] ?? 0) === reloadVersion;
+        if (!hydrated || deletionStatus || !isCurrent()) return;
         const project = useCanvasStore.getState().openProject(projectId);
         if (!project) { navigate("/canvas", { replace: true }); return; }
         const nodes = resetInterruptedGeneration(project.nodes, projectId, Boolean(models.tasks));
         const restored = { ...project, nodes };
         if (nodes.some((node, i) => node !== project.nodes[i])) useCanvasStore.getState().updateProject(projectId, { nodes });
-        const session = new CanvasSession({ project: restored, store: useCanvasStore.getState() });
+        const session = new CanvasSession({ project: restored, store: useCanvasStore.getState(), isCurrent });
         const unsubscribe = useCanvasStore.subscribe((state) => {
-            if (state.projectDeletions[projectId]) void session.close().catch((error) => console.error("画布退出保存失败", error));
+            if (!session.signal.aborted && (!isCurrent() || state.projectDeletions[projectId])) void session.close().catch((error) => console.error("画布退出保存失败", error));
         });
         setOpened({ project: restored, session, reloadVersion });
         return () => { unsubscribe(); void session.close().catch((error) => console.error("画布退出保存失败", error)); };

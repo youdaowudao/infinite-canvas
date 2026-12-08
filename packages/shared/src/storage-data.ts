@@ -28,6 +28,13 @@ export function serializeCanvasDocument<T extends CanvasDocument>(document: T): 
     return JSON.parse(JSON.stringify(mapCanvasResources(document, (resource) => resource.key, false)));
 }
 
+type CanvasGraphContent = Pick<CanvasDocument, "nodes" | "connections" | "pluginDomains">;
+
+export function sameCanvasGraphContent(a: CanvasGraphContent, b: CanvasGraphContent): boolean {
+    if (a.nodes === b.nodes && a.connections === b.connections && a.pluginDomains === b.pluginDomains) return true;
+    return stringify([a.nodes, a.connections, a.pluginDomains ?? []]) === stringify([b.nodes, b.connections, b.pluginDomains ?? []]);
+}
+
 export function serializeStandaloneWork(key: string, value: unknown): PluginStandaloneWork {
     const work = pluginStandaloneWorkSchema.safeParse(value);
     if (!work.success || work.data.workId !== key) throw new StorageError("STORAGE_INVALID");

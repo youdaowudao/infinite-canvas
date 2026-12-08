@@ -327,7 +327,9 @@ function createPluginInstance(pkg: PluginPackage, scope: PluginScope, registry =
         },
         projectData: createProjectData(id, pkg.name, contextBinding, () => {
             assertEnabled();
-            return resolveCanvasScope(contextBinding, contextBinding).projectId;
+            const session = resolveCanvasScope(contextBinding, contextBinding);
+            session.assertActive();
+            return session.projectId;
         }, (action) => tracked(scope, action)),
         works: createPluginWorks(id, pkg.name, contextBinding, assertEnabled, (action) => tracked(scope, action)),
         layout: {
