@@ -94,7 +94,7 @@ export function resetWebVideoSubmission(node: CanvasNodeData): CanvasNodeData {
     return { ...node, metadata };
 }
 
-const missingGenerationSource = "生成来源节点已移除，恢复后可查询原任务。";
+export const missingGenerationSource = "生成来源节点已移除，恢复后可查询原任务。";
 
 export function readImageEditSource(node: ReadonlyCanvasNode, mode: "render" | "execute", scope?: ScopeBinding) {
     const resource = readNodeResource(node, mode, scope);

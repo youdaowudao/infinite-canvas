@@ -9,7 +9,7 @@ import { CanvasNodeType, type CanvasNodeData } from "@infinite-canvas/shared/can
 import { NODE_DEFAULT_SIZE } from "@infinite-canvas/shared/canvas/schema/node-specs";
 import type { CanvasGenerationHistory, CanvasSession } from "@workbench/lib/canvas/canvas-session";
 import { prepareImage } from "@workbench/lib/canvas/canvas-session-media";
-import { buildAngleLabel, buildAnglePrompt, buildGenerationConfig, isGenerationCanceled, readImageEditSource } from "@workbench/lib/canvas/canvas-generation-helpers";
+import { buildAngleLabel, buildAnglePrompt, buildGenerationConfig, isGenerationCanceled, missingGenerationSource, readImageEditSource } from "@workbench/lib/canvas/canvas-generation-helpers";
 import { buildImageGenerationMetadata, imageMetadata } from "@workbench/lib/canvas/canvas-node-factory";
 import { fitNodeSize } from "@workbench/lib/canvas/canvas-node-size";
 import { executeCommand } from "@workbench/lib/plugins/commands";
@@ -74,6 +74,8 @@ export function createImageEditCommands(generation: ImageEditGeneration) {
         let created = false;
         let started = false;
         let canceled = false;
+        let localTaskId: string | undefined;
+        let sourceLost = false;
         let targetLost = false;
         let resultAccepted = false;
         const revision = session.getSnapshot().revision;
@@ -82,8 +84,12 @@ export function createImageEditCommands(generation: ImageEditGeneration) {
             if (signal.aborted) return;
             try {
                 const current = source(nodeId, context);
-                if (targetLost || current.node.type !== node.type || current.resource.contributionId !== resource.contributionId || current.resource.storageKey !== resource.storageKey || current.resource.url !== resource.url) controller.abort(new PluginError("PLUGIN_NOT_FOUND"));
-            } catch (error) { controller.abort(error); }
+                sourceLost = current.node.type !== node.type || current.resource.contributionId !== resource.contributionId || current.resource.storageKey !== resource.storageKey || current.resource.url !== resource.url;
+                if (targetLost || sourceLost) controller.abort(new PluginError("PLUGIN_NOT_FOUND"));
+            } catch (error) {
+                sourceLost = true;
+                controller.abort(error);
+            }
         };
         const unsubscribe = session.subscribe(checkNodes);
         const unsubscribeRegistry = pluginRegistry.subscribeAll(checkNodes);
@@ -127,6 +133,7 @@ export function createImageEditCommands(generation: ImageEditGeneration) {
                 const asynchronous = await generation.generateWebImage(child, node.id, undefined, config, prompt, references, signal, () => { resultAccepted = true; });
                 if (asynchronous !== undefined) return context.canvas!.getSnapshot();
                 const options = generation.task.options(childId, node.id, signal);
+                localTaskId = options.taskId;
                 const image = (await requestEdit(config, prompt, references, options))[0];
                 signal.throwIfAborted();
                 const applied = await generation.applyImageResult({ nodeId: childId, signal, taskId: options.taskId }, image.dataUrl, (nodes, uploaded) => {
@@ -156,7 +163,12 @@ export function createImageEditCommands(generation: ImageEditGeneration) {
                 generation.setRunningNodeId((value) => value === childId ? null : value);
                 if (canceled && !targetLost && !session.signal.aborted) {
                     const pending = session.getSnapshot().nodes.find((item) => item.id === childId);
-                    if (pending?.type === CanvasNodeType.Image && pending.metadata?.status === "loading" && !pending.metadata.tasks?.length && !pending.metadata.webImageTasks?.length && !pending.metadata.imageSubmissionId) session.updateDocument((document) => ({ ...document, nodes: document.nodes.map((item) => item.id === childId ? { ...item, metadata: { ...item.metadata, status: "idle", errorDetails: undefined } } : item) }), { source: { kind: "system", id: "generation" }, history: false });
+                    if (pending?.type === CanvasNodeType.Image && pending.metadata?.status === "loading") {
+                        const sourceError = sourceLost && pending.metadata.tasks?.some(({ taskId }) => taskId === localTaskId);
+                        if (sourceError || !pending.metadata.tasks?.length && !pending.metadata.webImageTasks?.length && !pending.metadata.imageSubmissionId) {
+                            session.updateDocument((document) => ({ ...document, nodes: document.nodes.map((item) => item.id === childId ? { ...item, metadata: { ...item.metadata, status: sourceError ? "error" : "idle", errorDetails: sourceError ? missingGenerationSource : undefined } } : item) }), { source: { kind: "system", id: "generation" }, history: false });
+                        }
+                    }
                 }
             }
         }
