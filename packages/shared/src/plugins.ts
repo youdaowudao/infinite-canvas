@@ -121,6 +121,7 @@ export const pluginErrorMessages = {
     PLUGIN_INACTIVE: "插件已停用，当前操作已取消。",
     PLUGIN_PROJECT_CHANGED: "画布已切换，当前操作已取消。",
     PLUGIN_OPERATION_FAILED: "插件操作未完成，请重试或联系插件作者。",
+    PLUGIN_IMAGE_GENERATION_FAILED: "图片生成未完成。",
     PLUGIN_DEVELOPMENT_ONLY: "请在开发模式中加载本地插件。",
 } as const;
 
@@ -137,7 +138,7 @@ export function readPluginPackage(value: unknown): PluginPackage {
 }
 
 export function getPluginErrorMessage(error: unknown) {
-    return error instanceof PluginError ? pluginErrorMessages[error.code] : pluginErrorMessages.PLUGIN_OPERATION_FAILED;
+    return error instanceof PluginError ? error.code === "PLUGIN_IMAGE_GENERATION_FAILED" ? error.message : pluginErrorMessages[error.code] : pluginErrorMessages.PLUGIN_OPERATION_FAILED;
 }
 
 /**

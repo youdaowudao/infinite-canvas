@@ -9,28 +9,29 @@ import type { ModelAdapter } from "./types";
 /**
  * 只发布调用元信息；插件监听与存储失败不能改变模型调用结果。
  */
-export function startModelCall(kind: ModelCallKind, config: ModelExecutionConfig, signal?: AbortSignal, request?: ModelCallRequest) {
+export function startModelCall(kind: ModelCallKind, config: ModelExecutionConfig, signal?: AbortSignal, request?: ModelCallRequest, originCallId?: string) {
     const target = config.groupId ? findModelGroup(useConfigStore.getState().config.channels, config.groupId) : undefined;
     const started: ModelCallStarted = {
         id: crypto.randomUUID(), kind, model: config.model, startedAt: Date.now(),
         channelId: target?.channel.id, channelName: target?.channel.name,
         groupId: config.groupId, groupName: target?.group.name,
-        ...(request && { request }),
+        ...(request && { request }), ...(originCallId && { originCallId }),
     };
     const clock = performance.now();
     let finished = false;
     emitPluginEvent("model.call.started", started);
-    const finish = (status: ModelCallFinished["status"], usage?: ModelCallUsage, errorMessage?: string, errorCode?: string, response?: ModelCallResponse, upstream?: ModelCallUpstream[]) => {
+    const finish = (status: ModelCallFinished["status"], usage?: ModelCallUsage, errorMessage?: string, errorCode?: string, response?: ModelCallResponse, upstream?: ModelCallUpstream[], imageTask?: ModelCallFinished["imageTask"]) => {
         if (finished) return;
         finished = true;
         emitPluginEvent("model.call.finished", {
             ...started, status: signal?.aborted ? "cancelled" : status,
             finishedAt: Date.now(), durationMs: performance.now() - clock, usage,
             errorMessage: errorMessage && redactMediaText(errorMessage), errorCode, response,
-            ...(upstream && { upstream }),
+            ...(upstream && { upstream }), ...(imageTask && { imageTask }),
         });
     };
     return {
+        id: started.id,
         finish,
         fail(error: unknown, upstream?: ModelCallUpstream[]) {
             const cancelled = signal?.aborted || (error instanceof Error && ["AbortError", "CanceledError"].includes(error.name));
@@ -71,15 +72,16 @@ export function observeModels(adapter: ModelAdapter): ModelAdapter {
         signal: AbortSignal | undefined,
         request: ModelCallRequest | undefined,
         describe: (result: T) => ModelCallResponse | undefined,
-        action: (onUpstream?: (entry: ModelCallUpstream) => void) => Promise<T>,
+        action: (onUpstream: ((entry: ModelCallUpstream) => void) | undefined, id: string) => Promise<T>,
+        imageTask?: { originCallId?: string; state: (result: T) => ModelCallFinished["imageTask"] },
     ) => {
-        const call = startModelCall(kind, config, signal, request);
+        const call = startModelCall(kind, config, signal, request, imageTask?.originCallId);
         // 文本只记录摘要；图片、音频与视频保留实际发给模型服务的请求。
         const upstream: ModelCallUpstream[] = [];
         try {
-            const result = await action(kind === "text" ? undefined : (entry) => upstream.push(entry));
+            const result = await action(kind === "text" ? undefined : (entry) => upstream.push(entry), call.id);
             const failed = kind === "video-query" && (result as { status: string }).status === "failed";
-            call.finish(failed ? "failed" : "success", undefined, failed ? modelErrorMessages.MODEL_TASK_FAILED : undefined, failed ? "MODEL_TASK_FAILED" : undefined, failed ? undefined : describe(result), kind === "text" ? undefined : upstream);
+            call.finish(failed ? "failed" : "success", undefined, failed ? modelErrorMessages.MODEL_TASK_FAILED : undefined, failed ? "MODEL_TASK_FAILED" : undefined, failed ? undefined : describe(result), kind === "text" ? undefined : upstream, imageTask?.state(result));
             return result;
         } catch (error) {
             call.fail(error, kind === "text" ? undefined : upstream);
@@ -88,6 +90,15 @@ export function observeModels(adapter: ModelAdapter): ModelAdapter {
     };
     return {
         ...adapter,
+        createImageTask: adapter.createImageTask && ((request, options) => run("image", request.call, options?.signal,
+            { prompt: request.prompt, images: request.images.length, options: { ...request.options } },
+            () => undefined,
+            async (onUpstream, originCallId) => ({ ...await adapter.createImageTask!(request, { ...options, onUpstream }), originCallId }),
+            { state: () => "waiting" })),
+        queryImageTask: adapter.queryImageTask && ((request, options) => run("image-query", request.call, options?.signal,
+            { taskId: request.taskId }, (result) => ({ taskStatus: result.status }),
+            (onUpstream) => adapter.queryImageTask!(request, { ...options, onUpstream }),
+            { originCallId: request.originCallId, state: (result) => result.status === "completed" ? "completed" : undefined })),
         generateImages: (request, options) => run("image", request.call, options?.signal,
             { prompt: request.prompt, images: request.images.length, options: { ...request.options } },
             (images) => ({ images: images.length }),

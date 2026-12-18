@@ -4,7 +4,7 @@ import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/
 import { blobSha256 } from "@infinite-canvas/shared/utils/sha256";
 import { findModelGroup, useConfigStore } from "@workbench/stores/use-config-store";
 import { isPublicMediaUrl } from "@infinite-canvas/model-runtime/object-storage";
-import { executeModel, toModelError } from "@infinite-canvas/model-runtime/execute";
+import { executeModel, submitImageTask, toModelError } from "@infinite-canvas/model-runtime/execute";
 import type { ModelCall } from "@infinite-canvas/shared/model-execution";
 import { callScriptSource, useCallScriptStore } from "@workbench/stores/use-call-script-store";
 import { createBrowserScriptHost, observeUseGoodAIKeyError } from "../model-plugin";
@@ -154,6 +154,17 @@ export function createBrowserModels(): ModelAdapter {
                 if (signal?.aborted) throw error;
                 throw new Error("TEXT_NETWORK_FAILED", { cause: error });
             }
+        },
+        async createImageTask({ call, images, ...request }, options) {
+            assertSupported(call);
+            const run = await browserRun(call, options);
+            return submitImageTask({ ...run, ...request, beforeSubmit: options?.beforeSubmit, inputs: async (signal) => ({
+                images: await readReferences(images.map((media) => ({ media, kind: "image" as const })), signal),
+            }) }, createBrowserScriptHost(run.signal, run.config));
+        },
+        async queryImageTask({ call, taskId, timeoutMs }, options) {
+            const run = await browserRun(call, options);
+            return executeModel({ ...run, action: "image-query", taskId, options: { timeoutMs } }, createBrowserScriptHost(run.signal, run.config));
         },
         async generateImages({ call, images, ...request }, options) {
             assertSupported(call);

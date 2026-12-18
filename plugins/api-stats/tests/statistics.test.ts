@@ -65,6 +65,26 @@ test("开始与结束合并同一记录，重复结束不重计；刷新后未�
     assert.equal(stats.getSnapshot().records.length, 2);
 });
 
+test("图片按原调用 ID 合并协议终态，关闭载荷后 429 和 503 不终结原行", async () => {
+    const host = fixture([], { defaultPeriod: "month", recordingEnabled: true, capturePayloads: false, showInSidebar: false });
+    const stats = await createStatistics(host.ctx);
+    host.emit("model.call.started", record);
+    host.emit("model.call.finished", { ...record, imageTask: "waiting" });
+    const query = { ...record, kind: "image-query" as const, id: "query", originCallId: record.id };
+    for (const errorCode of ["MODEL_LIMITED", "MODEL_BUSY", "MODEL_TASK_PAUSED"]) {
+        host.emit("model.call.started", query);
+        host.emit("model.call.finished", { ...query, status: "failed", errorCode });
+    }
+    assert.equal(stats.getSnapshot().records.length, 1);
+    assert.equal(stats.getSnapshot().records[0].status, "running");
+    host.emit("model.call.finished", { ...query, imageTask: "completed", finishedAt: 201, response: { taskStatus: "completed" } });
+    assert.equal(stats.getSnapshot().records.length, 1);
+    assert.equal(stats.getSnapshot().records[0].status, "success");
+    assert.equal(stats.getSnapshot().records[0].durationMs, 200);
+    assert.equal(stats.getSnapshot().records[0].response, undefined);
+    await host.close();
+});
+
 test("清空时不补回在途记录，未订阅到开始的调用不计入，记录不会被分页截断", async () => {
     const host = fixture();
     const stats = await createStatistics(host.ctx);

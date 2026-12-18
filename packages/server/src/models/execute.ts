@@ -1,7 +1,8 @@
-import { DEFAULT_VIDEO_POLL_MS, modelTimingMs } from "@infinite-canvas/shared/model-execution";
+import { DEFAULT_IMAGE_WAIT_MS, DEFAULT_VIDEO_POLL_MS, modelTimingMs } from "@infinite-canvas/shared/model-execution";
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
-import { executeModel as runModel, type SavedCallScripts } from "@infinite-canvas/model-runtime/execute";
+import { executeModel as runModel, submitImageTask, waitForImageTasks, type SavedCallScripts } from "@infinite-canvas/model-runtime/execute";
+import { IMAGE_TASK_POLL_MS, isUseGoodAIImageScript } from "@infinite-canvas/model-runtime/usegoodai-image-task";
 import type { ScriptHost } from "@infinite-canvas/model-runtime/script";
 import { uploadPublicMedia } from "@infinite-canvas/model-runtime/object-storage";
 import { modelConnectionFingerprint } from "@infinite-canvas/shared/channels";
@@ -11,17 +12,18 @@ import type { ModelCallUpstream } from "@infinite-canvas/shared/model-calls";
 import type { FsStorage } from "../storage/fs-storage.js";
 import { findChannelGroup } from "./channels.js";
 
-export type RemoteVideo = { pollIntervalMs?: number; upstreamId: string; channelFingerprint: string; call: LocalModelRequest["call"] };
-type TaskOptions = { taskId?: string; remote?: RemoteVideo; onUpstream?: (entry: ModelCallUpstream) => void };
+export type RemoteModel = { pollIntervalMs?: number; upstreamId: string; channelFingerprint: string; call: LocalModelRequest["call"]; imageTimeoutMs?: number };
+type TaskOptions = { taskId?: string; remote?: RemoteModel; beforeImageSubmit?: () => Promise<void>; onUpstream?: (entry: ModelCallUpstream) => void };
+type ModelRequest = Omit<LocalModelRequest, "action"> & { action: LocalModelRequest["action"] | "image-query" };
 
-export async function executeModel(storage: FsStorage, request: LocalModelRequest, signal: AbortSignal, onText: (text: string) => void, { taskId, remote, onUpstream }: TaskOptions = {}): Promise<ModelAsset | ModelAsset[] | string | RemoteVideo | { pending: true }> {
+export async function executeModel(storage: FsStorage, request: ModelRequest, signal: AbortSignal, onText: (text: string) => void, { taskId, remote, beforeImageSubmit, onUpstream }: TaskOptions = {}): Promise<ModelAsset | ModelAsset[] | string | RemoteModel | { pending: true; retryAfterMs?: number }> {
     if (remote && (!taskId || !remote.channelFingerprint)) throw new ModelExecutionError("MODEL_LOCAL_VIDEO_CONNECTION_UNVERIFIED");
     const { channel, group } = await findChannelGroup(storage, request.call.groupId);
     if (remote && remote.channelFingerprint !== await modelConnectionFingerprint(taskId!, channel, group)) throw new ModelExecutionError("MODEL_VIDEO_CONNECTION_CHANGED");
     const model = group.models.find((item) => item.name === request.call.model);
     if (!model || !group.apiKey || !channel.baseUrl) throw new ModelExecutionError("MODEL_CONFIG_MISSING");
-    const capability = request.action === "video-query" ? "video" : request.action;
-    if (model.capability !== capability || request.action !== "video-query" && model.scriptId !== request.call.scriptId) throw new ModelExecutionError("MODEL_CONFIG_MISSING");
+    const capability = request.action === "video-query" ? "video" : request.action === "image-query" ? "image" : request.action;
+    if (model.capability !== capability || !remote && model.scriptId !== request.call.scriptId) throw new ModelExecutionError("MODEL_CONFIG_MISSING");
     const config = { ...request.call, baseUrl: channel.baseUrl, apiKey: group.apiKey, agentSettings: model.agentSettings };
     const workspace = await storage.read<WorkspaceConfig>("privateConfig", "workspace");
     const savedScripts = await storage.read<{ state: SavedCallScripts }>("scripts", "state");
@@ -80,6 +82,11 @@ export async function executeModel(storage: FsStorage, request: LocalModelReques
     const scripts = savedScripts?.value?.state ?? { scripts: [], removedBuiltinIds: [], pluginScripts: [] };
     // 文本只记录摘要，图片、音频与视频记录实际发给模型服务的请求。
     const run = { config, scripts, signal, onDelta: onText, onUpstream: request.action === "text" ? undefined : onUpstream };
+    if (request.action === "image-query") {
+        if (!remote) throw new ModelExecutionError("MODEL_TASK_MISSING");
+        const state = await runModel({ ...run, action: "image-query", call: remote.call, taskId: remote.upstreamId, options: { timeoutMs: remote.imageTimeoutMs } }, host);
+        return state.status === "pending" ? { pending: true, retryAfterMs: state.retryAfterMs } : saveMedia([state.blob], "images", "image");
+    }
     if (request.action === "video-query") {
         if (!remote) throw new ModelExecutionError("MODEL_TASK_MISSING");
         const state = await runModel({ ...run, action: "video-query", call: remote.call, taskId: remote.upstreamId }, host);
@@ -97,14 +104,22 @@ export async function executeModel(storage: FsStorage, request: LocalModelReques
         }))),
     });
     const generation = { ...run, call: request.call, prompt: request.prompt, options: request.options, inputs };
-    if (request.action === "image") return saveMedia(await runModel({ ...generation, action: "image" }, host), "images", "image");
+    if (request.action === "image") {
+        if (isUseGoodAIImageScript(generation.call)) {
+            if (!taskId) return saveMedia(await waitForImageTasks(generation, host), "images", "image");
+            const channelFingerprint = await modelConnectionFingerprint(taskId, channel, group);
+            const { id } = await submitImageTask({ ...generation, beforeSubmit: beforeImageSubmit }, host);
+            return { upstreamId: id, call: request.call, channelFingerprint, pollIntervalMs: IMAGE_TASK_POLL_MS, imageTimeoutMs: modelTimingMs(request.options?.timeoutMs, DEFAULT_IMAGE_WAIT_MS) };
+        }
+        return saveMedia(await runModel({ ...generation, action: "image" }, host), "images", "image");
+    }
     if (request.action === "text") return runModel({ ...generation, action: "text" }, host);
     if (request.action === "audio") {
         const [file] = await saveMedia([await runModel({ ...generation, action: "audio" }, host)], "media", "audio");
         return file;
     }
     const video = await runModel({ ...generation, action: "video" }, host);
-    if ("id" in video) return { pollIntervalMs: modelTimingMs(request.options?.pollIntervalMs, DEFAULT_VIDEO_POLL_MS), upstreamId: video.id, channelFingerprint: await modelConnectionFingerprint(taskId!, channel, group), call: request.call } satisfies RemoteVideo;
+    if ("id" in video) return { pollIntervalMs: modelTimingMs(request.options?.pollIntervalMs, DEFAULT_VIDEO_POLL_MS), upstreamId: video.id, channelFingerprint: await modelConnectionFingerprint(taskId!, channel, group), call: request.call } satisfies RemoteModel;
     const [file] = await saveMedia([video.result.blob || video.result.url!], "media", "video");
     return file;
 }

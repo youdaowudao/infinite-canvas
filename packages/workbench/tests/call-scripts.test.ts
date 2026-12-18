@@ -1090,12 +1090,12 @@ for (const response of [{ status: "expired" }, { status: "done", video: { url: v
 }
 
 fixtures.push({ id: "usegoodai-responses-image", cases: [{
-    name: "本站 Responses 图片格式独立于 image_generation 工具",
-    steps: [{ method: "post", url: root + "/v1/responses", headers: bearer,
-        data: { model: "test-model", input: [{ role: "user", content: [{ type: "input_text", text: "测试提示词" }] }], stream: false,
-            response_format: { type: "image", mime_type: "image/png", aspect_ratio: "1:1", image_size: "1K" } },
-        response: { output: [{ type: "image", url: imageUrl }] } }],
-    result: [imageUrl],
+    name: "本站 Gemini 异步提交返回任务号",
+    steps: [{ method: "post", url: root + "/v1beta/models/test-model:generateContent/async", headers: { ...bearer, "Content-Type": "application/json" },
+        data: { contents: [{ role: "user", parts: [{ text: "测试提示词" }] }],
+            generationConfig: { responseModalities: ["IMAGE"], imageConfig: { aspectRatio: "1:1", imageSize: "1K" } } },
+        response: { id: "task-1" } }],
+    result: { id: "task-1" },
 }] });
 
 test("每个内置脚本都有独立输入输出样例，且 ID 不重复", () => {

@@ -29,6 +29,7 @@ export const modelErrorMessages = {
     MODEL_LOCAL_VIDEO_CONNECTION_UNVERIFIED: "无法核实视频任务原来使用的连接。请到提交时所用渠道，根据提交时间和内容查看生成记录。",
     MODEL_VIDEO_RECEIPT_UNSAVED: "视频任务已提交，暂时无法确认保存。请点击「获取任务状态」重试。",
     MODEL_TASK_FAILED: "视频生成未完成，请调整内容或参考素材后重试。",
+    MODEL_RESULT_UNCERTAIN: "生成结果未确认，请先在主站核对原任务，再决定是否重新生成。",
     MODEL_TASK_MISSING: "找不到这个生成任务，请确认当前打开的是提交任务时的工作区。",
     MODEL_UNAVAILABLE: "无法连接本地程序，请重新打开启动时显示的地址后重试。",
     MODEL_RESULT_MISSING: "未能读取生成结果，请稍后查询任务或检查模型配置。",

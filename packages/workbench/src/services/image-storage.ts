@@ -51,19 +51,18 @@ export async function resolveImageInput(input: string | Blob, options?: ImageRea
 }
 
 /** 已保存的图片直接复用原键，其余内容写入新键并同时保存缩略图。 */
-export async function uploadImage(input: string | Blob, options?: ImageReadOptions): Promise<UploadedImage> {
+export async function uploadImage(input: string | Blob, options?: ImageReadOptions & { storageKey?: string }): Promise<UploadedImage> {
     const result = await resolveImageInput(input, options);
     throwIfAborted(options?.signal);
     if ("external" in result) return result.external;
     const blob = "blob" in result ? result.blob : await readImageBlob(result.storageKey, undefined, options);
     const size = await imageBlobDimensions(blob, options?.signal);
-    const storageKey = "storageKey" in result ? result.storageKey : await saveImageBlob(blob);
+    const storageKey = "storageKey" in result ? result.storageKey : await saveImageBlob(blob, options?.storageKey);
     return { url: URL.createObjectURL(blob), storageKey, width: size.width, height: size.height, bytes: blob.size, mimeType: blob.type.startsWith("image/") ? blob.type : "" };
 }
 
-/** 图片原件写入新键后不再覆盖；缩略图按同键保存。 */
-export async function saveImageBlob(blob: Blob) {
-    const storageKey = `image:${nanoid()}`;
+/** 默认生成新键；异步任务可在持锁时使用固定键。缩略图按同键保存。 */
+export async function saveImageBlob(blob: Blob, storageKey = `image:${nanoid()}`) {
     await storage.images.setItem(storageKey, blob);
     await createImageThumbnail(blob).then((thumbnail) => thumbnail && storage.previews.setItem(storageKey, thumbnail)).catch((error) => console.error("[images] thumbnail", error));
     return storageKey;

@@ -1,311 +1,341 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { test } from "node:test";
 import axios from "axios";
-import { executeModel } from "@infinite-canvas/model-runtime/execute";
+import { executeModel, queryImageTask, submitImageTask } from "@infinite-canvas/model-runtime/execute";
 import { traceValue, redactMediaText, type ScriptHost } from "@infinite-canvas/model-runtime/script";
 import { useGoodAIImageScript } from "@infinite-canvas/model-runtime/call-scripts/usegoodai";
 import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
 import { normalizeUseGoodAIModel, defaultUseGoodAIScriptId, detectUseGoodAIModel, useGoodAIScriptIssue, refreshUseGoodAIVideoModel } from "../src/lib/model-utils";
 import { imageRequestGeometry } from "../src/services/api/image-geometry";
-import { lexer, walkTokens } from "marked";
-import { createRequire } from "node:module";
-import { pathToFileURL } from "node:url";
-import { crc32 } from "node:zlib";
-import { mediaDataUrlRanges, normalizedBase64DataUrl } from "@infinite-canvas/model-runtime/image-data";
+import { mediaDataUrlRanges } from "@infinite-canvas/model-runtime/image-data";
+import { mountModels } from "../../server/src/server/models";
 
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEX/AAAZ4gk3AAAAK3RFWHRDcmVhdGlvbiBUaW1lAFR1ZSwgMDggRGVjIDIwMjYgMDU6MTg6MDUgR01U9B930AAAABx0RVh0U29mdHdhcmUASW1hZ2VTY3JpcHQgdjMuMjAuM3CbT5MAAAAKSURBVHheY2AAAAACAAHeno+/AAAAAElFTkSuQmCC";
-const jpeg = "/9j/4AAQSkZJRgABAQAAAQABAAD/4QC8RXhpZgAATU0AKgAAAAgAAwExAAIAAAAUAAAAMgEyAAIAAAAUAAAARodpAAQAAAABAAAAWgAAAABJbWFnZVNjcmlwdCB2My4yMC4zADIwMjY6MTI6MDggMDU6MTg6MDUAAASQAAAHAAAABDAyMzKQAwACAAAAFAAAAJCQEAACAAAABwAAAKSQEQACAAAABwAAAKwAAAAAMjAyNjoxMjowOCAwNToxODowNQArMDA6MDAAACswMDowMAAA/9sAQwADAgIDAgIDAwMDBAMDBAUIBQUEBAUKBwcGCAwKDAwLCgsLDQ4SEA0OEQ4LCxAWEBETFBUVFQwPFxgWFBgSFBUU/9sAQwEDBAQFBAUJBQUJFA0LDRQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU/8AAEQgAAQABAwEiAAIRAQMRAf/EABUAAQEAAAAAAAAAAAAAAAAAAAAI/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/EABUBAQEAAAAAAAAAAAAAAAAAAAcJ/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AnQAGKpv/2Q==";
-const webp = "UklGRuoAAABXRUJQVlA4WAoAAAAIAAAAAAAAAAAAVlA4TA8AAAAvAAAAAAcQ/Y/+ByKi/wEARVhJRrQAAABNTQAqAAAACAADATEAAgAAABQAAAAyATIAAgAAABQAAABGh2kABAAAAAEAAABaAAAAAEltYWdlU2NyaXB0IHYzLjIwLjMAMjAyNjoxMjowOCAwNToxODowNQAABJAAAAcAAAAEMDIzMpADAAIAAAAUAAAAkJAQAAIAAAAHAAAApJARAAIAAAAHAAAArAAAAAAyMDI2OjEyOjA4IDA1OjE4OjA1ACswMDowMAAAKzAwOjAwAAA=";
-const gif = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
-const inline = (data = png, mime = "image/png") => `data:${mime};base64,${data}`;
+const inline = `data:image/png;base64,${png}`;
 const host: ScriptHost = {
     mapUrl: (url) => url,
-    toBlob: async (source) => source instanceof Blob ? source : (await fetch(source)).blob(),
+    toBlob: async (source) => source instanceof Blob ? source : new Blob([Buffer.from(source.split(",")[1], "base64")]),
     toDataUrl: async (source) => {
         const blob = source instanceof Blob ? source : await host.toBlob(source);
         return `data:${blob.type};base64,${Buffer.from(await blob.arrayBuffer()).toString("base64")}`;
     },
     toPublicUrl: async () => { throw new Error("不应上传素材"); },
 };
-const config = { model: "nano-banana-2", apiKey: "test-key", baseUrl: "https://api.usegoodai.com", systemPrompt: "", reasoningEffort: "auto" as const };
-const saved = { scripts: [], removedBuiltinIds: [], pluginScripts: [] };
+const root = "https://api.usegoodai.com";
+const contentUrl = `${root}/v1/images/tasks/task-1/content/0?token=test-signature`;
 const call = { scriptId: useGoodAIImageScript.id, script: useGoodAIImageScript.source };
-const run = (options: Record<string, unknown>, images: string[] = [], onUpstream?: (entry: unknown) => void, model = config.model) => executeModel({
-    action: "image", config: { ...config, model }, call, scripts: saved, prompt: "画一朵花", options: { count: 1, ...options },
-    inputs: async () => ({ images }), onUpstream,
-}, host);
+const run = {
+    config: { model: "nano-banana-2", apiKey: "test-key", baseUrl: `${root}/v1`, systemPrompt: "", reasoningEffort: "auto" },
+    call, scripts: { scripts: [], removedBuiltinIds: [], pluginScripts: [] }, prompt: "画一朵花",
+    options: { count: 1, ratio: "16:9", resolution: "8K" },
+};
+const completed = { status: "completed", result: { data: [{ url: contentUrl }, { url: `${root}/second` }] } };
+function response(config: any, data: unknown, status = 200, headers = {}) {
+    return { status, data, headers, config, statusText: "" };
+}
+function failure(config: any, status: number, type?: string, headers = {}) {
+    return new axios.AxiosError("HTTP " + status, undefined, config, undefined, response(config, { error: { type, message: "主站原错" } }, status, headers));
+}
 
-for (const model of ["nano-banana-2", "nano-banana-2.1", "nano-banana-pro"]) {
-    for (const [ratio, resolution] of [[undefined, undefined], ["auto", "auto"], ["16:9", undefined], [undefined, "2K"], ["2:1", "512"]]) {
-        test(`${model} 独立比例/档位 ${ratio}/${resolution} 保持实际 Responses 请求`, async (t) => {
-            const requests: any[] = [];
-            t.mock.method(axios, "request", async (request: any) => {
-                requests.push(request);
-                return { data: { input: [{ url: "https://wrong.invalid" }], output: [{ type: "image", b64_json: png }] }, status: 200, headers: {}, config: request };
-            });
-            assert.deepEqual(await run({ ratio, resolution }, [], undefined, model), [inline()]);
-            assert.equal(requests.length, 1);
-            assert.equal(requests[0].url, "https://api.usegoodai.com/v1/responses");
-            assert.equal(requests[0].headers.Authorization, "Bearer test-key");
-            assert.deepEqual(requests[0].data, { model, input: [{ role: "user", content: [{ type: "input_text", text: "画一朵花" }] }], stream: false,
-                response_format: { type: "image", mime_type: "image/png", ...(ratio && ratio !== "auto" ? { aspect_ratio: ratio } : {}), ...(resolution && resolution !== "auto" ? { image_size: resolution } : {}) } });
+test("真实 MIME、8K、原模型名和 Bearer；提交标记在参考图准备后且先于 POST", async (t) => {
+    const order: string[] = [];
+    const records: unknown[] = [];
+    t.mock.method(axios, "request", async (request: any) => {
+        order.push("POST");
+        assert.equal(request.url, `${root}/v1beta/models/nano-banana-2:generateContent/async`);
+        assert.equal(request.headers.Authorization, "Bearer test-key");
+        assert.deepEqual(request.data, {
+            contents: [{ role: "user", parts: [{ text: "画一朵花" }, { inlineData: { mimeType: "image/png", data: png } }] }],
+            generationConfig: { responseModalities: ["IMAGE"], imageConfig: { aspectRatio: "16:9", imageSize: "8K" } },
         });
-    }
-}
-
-test("PNG/JPEG/WebP 参考保持真实 MIME，插件 count=2 只发两单，回包错标 MIME 纠正并去重", async (t) => {
-    const requests: any[] = [];
-    const events: any[] = [];
-    t.mock.method(axios, "request", async (request: any) => {
-        requests.push(request);
-        return { data: { output: [{ content: [{ type: "output_text", text: `![结果](${inline(jpeg)})` }, { type: "image", image_base64: jpeg }] }] }, status: 200, headers: {}, config: request };
+        return response(request, { id: "task-1", poll_url: "https://not-the-gateway.invalid/" }, 202);
     });
-    const result = await run({ count: 2 }, [inline(), inline(jpeg), inline(webp, "image/webp")], (entry) => events.push(entry));
-    assert.equal(requests.length, 2);
-    assert.deepEqual(result, [inline(jpeg, "image/jpeg"), inline(jpeg, "image/jpeg")]);
-    assert.deepEqual(requests[0].data.input[0].content.slice(1).map((item: any) => item.image_url), [inline(), inline(jpeg, "image/jpeg"), inline(webp, "image/webp")]);
-    const stored = JSON.stringify(events);
-    assert.ok(!stored.includes(png) && !stored.includes(jpeg) && !stored.includes(webp));
-    assert.ok(!stored.includes("test-key"));
+    const result = await submitImageTask({ ...run, inputs: async () => { order.push("参考图"); return { images: [inline] }; },
+        beforeSubmit: async () => { order.push("标记"); }, onUpstream: (event) => records.push(event),
+    }, host);
+    assert.deepEqual(result, { id: "task-1" });
+    assert.deepEqual(order, ["参考图", "标记", "POST"]);
+    assert.doesNotMatch(JSON.stringify(records), /test-key|iVBOR/);
 });
 
-for (const source of [inline(gif, "image/gif"), "data:image/svg+xml;base64,PHN2Zy8+", "data:image/png;base64,invalid!"]) {
-    test("非法参考图在 count=2 的任何 POST 前失败：" + source.slice(0, 28), async (t) => {
-        let requests = 0;
-        t.mock.method(axios, "request", async () => { requests++; throw new Error("不应发单"); });
-        await assert.rejects(run({ count: 2 }, [inline(), source]), { code: "MODEL_PARAMETER_INVALID", message: /PNG、JPEG 或 WebP/ });
-        assert.equal(requests, 0);
-    });
-}
+test("无效或截断的参考图在提交标记之前报错", async (t) => {
+    const post = t.mock.method(axios, "request", async () => { throw new Error("不应发单"); });
+    const mark = t.mock.fn(async () => undefined);
+    for (const data of ["/9j/2w==", Buffer.from(png, "base64").subarray(0, -12).toString("base64")]) {
+        await assert.rejects(submitImageTask({ ...run, inputs: async () => ({ images: [`data:image/png;base64,${data}`] }), beforeSubmit: mark }, host), { code: "MODEL_PARAMETER_INVALID" });
+    }
+    assert.equal(mark.mock.callCount(), 0);
+    assert.equal(post.mock.callCount(), 0);
+});
 
-for (const output of [[], [{ type: "output_text", text: "拒绝生成" }], [{ b64_json: "bad" }]]) {
-    test("无有效图片只报原请求失败，不补发", async (t) => {
-        let requests = 0;
-        t.mock.method(axios, "request", async (request: any) => {
-            requests++;
-            return { data: { output }, status: 200, headers: {}, config: request };
+for (const [status, type, code] of [[403, "forbidden", "MODEL_AUTH"], [503, "IMAGE_TASK_UNAVAILABLE", "MODEL_BUSY"], [503, "other", "MODEL_RESULT_UNCERTAIN"], [500, "server_error", "MODEL_RESULT_UNCERTAIN"], [202, undefined, "MODEL_RESULT_UNCERTAIN"]] as const) {
+    test(`提交 ${status} ${type ?? "缺 id"}：${code}，不补发`, async (t) => {
+        const post = t.mock.method(axios, "request", async (request: any) => {
+            if (status === 202) return response(request, { poll_url: "/not-an-id" }, status);
+            throw failure(request, status, type);
         });
-        await assert.rejects(run({}), { code: "MODEL_RESULT_MISSING" });
-        assert.equal(requests, 1);
+        await assert.rejects(submitImageTask(run, host), { code, ...(status === 202 ? {} : { message: code === "MODEL_RESULT_UNCERTAIN" ? /先在主站核对原任务[\s\S]*主站原错/ : "主站原错" }) });
+        assert.equal(post.mock.callCount(), 1);
     });
 }
 
-test("短裸图片和错误正文脱敏，普通短文本与原输入不变", () => {
-    const value = { b64_json: png, data: png, text: `错误 ![图](${inline()})`, ordinary: "hello", metadata: { data: "ok" } };
-    const traced = traceValue(value);
-    assert.ok(!JSON.stringify(traced).includes(png));
-    assert.match(value.text, /iVBOR/);
-    assert.equal((traced as any).ordinary, "hello");
-    assert.equal((traced as any).metadata.data, "ok");
-    assert.ok(!redactMediaText(value.text).includes(png));
-    assert.equal(traceValue("ordinary words ".repeat(80)), "ordinary words ".repeat(80));
-    assert.match((traceValue({ payload: "A-_A".repeat(251) }) as { payload: string }).payload, /^\[base64 数据/);
-});
-
-test("解析器接受的图片字段和换行 Base64 均不进入统计", async (t) => {
-    const wrapped = png.slice(0, 30) + "\n" + png.slice(30);
-    const outputs = [
-        { type: "image", url: wrapped }, { type: "image", image_url: { url: wrapped } },
-        { type: "image", b64_json: wrapped }, { type: "image", image_base64: wrapped },
-        { type: "image", b64_json: png.slice(0, 30) + " " + png.slice(30) },
-        { type: "output_text", text: `![encoded](data:image/png;base64,%69${png.slice(1)})` },
-        { type: "output_text", text: `![result](data:image/png;charset=utf-8;base64,${png})` },
-    ];
+test("受理前拒绝保留上游错误，调用记录和错误正文不保留签名", async (t) => {
     const records: unknown[] = [];
-    t.mock.method(axios, "request", async (request: any) => ({ data: { output: outputs }, status: 200, headers: {}, config: request }));
-    assert.deepEqual(await run({}, [], (record) => records.push(record)), [inline()]);
-    assert.ok(!JSON.stringify(records).includes(png.slice(0, 30)));
-    assert.ok(!redactMediaText(`failed: data:image/png;charset=utf-8;base64,${wrapped}`).includes(png.slice(0, 30)));
-});
-
-test("非图片输出节点的任意 URL 不作为成功图片", async (t) => {
-    t.mock.method(axios, "request", async (request: any) => ({ data: { output: [{ type: "tool_call", url: "https://example.com/tool" }] }, status: 200, headers: {}, config: request }));
-    await assert.rejects(run({}), { code: "MODEL_RESULT_MISSING" });
-});
-
-test("显式拒绝/工具节点即使附带图片字节也不是图片输出，编码字段不能冒充链接", async (t) => {
-    const mock = t.mock.method(axios, "request", async (request: any) => ({ data: { output: [{ type: "refusal", b64_json: png }] }, status: 200, headers: {}, config: request }));
-    await assert.rejects(run({}), { code: "MODEL_RESULT_MISSING" });
-    for (const output of [{ type: "tool_call", image_base64: png }, { b64_json: "https://example.com/result.png" }]) {
-        mock.mock.mockImplementation(async (request: any) => ({ data: { output: [output] }, status: 200, headers: {}, config: request }));
-        await assert.rejects(run({}), { code: "MODEL_RESULT_MISSING" });
-    }
-});
-
-test("只有 JPEG 文件头的截断数据不能提交或保存", async (t) => {
-    let requests = 0;
     t.mock.method(axios, "request", async (request: any) => {
-        requests++;
-        return { data: { output: [{ b64_json: "/9j/2w==" }] }, status: 200, headers: {}, config: request };
+        throw new axios.AxiosError("Forbidden", undefined, request, undefined, response(request, {
+            error: { message: "读取失败：/v1/images/tasks/t/content/0?token=private-token——请联系支持" },
+        }, 403));
     });
-    await assert.rejects(run({}, [inline("/9j/2w==", "image/jpeg")]), { code: "MODEL_PARAMETER_INVALID" });
-    assert.equal(requests, 0);
-    await assert.rejects(run({}), { code: "MODEL_RESULT_MISSING" });
+    await assert.rejects(submitImageTask({ ...run, onUpstream: (entry) => records.push(entry) }, host), {
+        code: "MODEL_AUTH", message: "读取失败：[参考素材链接]——请联系支持",
+    });
+    assert.equal(records.length, 1);
+    assert.doesNotMatch(JSON.stringify(records), /private-token/);
 });
 
-test("缺失 IEND 的 PNG 不得提交或保存；拒绝节点不递归取图", async (t) => {
-    const truncated = Buffer.from(png, "base64").subarray(0, -12).toString("base64");
-    let requests = 0;
-    let output: unknown[] = [{ type: "image", b64_json: truncated }];
+test("查询信封终态、暂态分类与固定查询路径", async (t) => {
+    let payload: unknown;
+    let status = 200;
     t.mock.method(axios, "request", async (request: any) => {
-        requests++;
-        return { data: { output }, status: 200, headers: {}, config: request };
+        assert.equal(request.method, "get");
+        assert.equal(request.url, `${root}/v1/images/tasks/task-1`);
+        assert.equal(request.headers.Authorization, "Bearer test-key");
+        if (!status) throw new axios.AxiosError("Network Error", "ERR_NETWORK");
+        if (status !== 200) throw failure(request, status, undefined, { "retry-after": "5" });
+        return response(request, payload);
     });
-    await assert.rejects(run({}, [inline(truncated)]), { code: "MODEL_PARAMETER_INVALID" });
-    assert.equal(requests, 0);
-    await assert.rejects(run({}), { code: "MODEL_RESULT_MISSING" });
-    output = [{ type: "refusal", content: [{ type: "image", b64_json: png }, { type: "output_text", text: `![image](${inline()})` }] }];
-    await assert.rejects(run({}), { code: "MODEL_RESULT_MISSING" });
-});
-
-test("不带 base64 标记的百分号图片输出可解码，但统计完整脱敏", async (t) => {
-    const raw = [...Buffer.from(png, "base64")].map((byte) => "%" + byte.toString(16).padStart(2, "0")).join("");
-    let text = `![image](data:image/png,${raw})`;
-    const records: unknown[] = [];
-    t.mock.method(axios, "request", async (request: any) => ({ data: { output: [{ type: "output_text", text }] }, status: 200, headers: {}, config: request }));
-    assert.deepEqual(await run({}, [], (record) => records.push(record)), [inline()]);
-    assert.ok(!JSON.stringify(records).includes(raw.slice(0, 25)));
-    assert.ok(!redactMediaText("error " + text).includes(raw.slice(0, 25)));
-    text = "image: data:image/png," + raw;
-    assert.deepEqual(await run({}), [inline()]);
-    text = "image: data:," + raw;
-    assert.deepEqual(await run({}), [inline()]);
-    assert.ok(!redactMediaText("error " + text).includes(raw.slice(0, 25)));
-});
-
-test("完整单行 Data URL 后的说明文字不被作为编码续行", async (t) => {
-    let text = inline() + "\nDone.";
-    const records: unknown[] = [];
-    t.mock.method(axios, "request", async (request: any) => ({ data: { output: [{ type: "output_text", text }] }, status: 200, headers: {}, config: request }));
-    assert.deepEqual(await run({}, [], (record) => records.push(record)), [inline()]);
-    assert.match(JSON.stringify(records), /Done\./);
-    assert.ok(!JSON.stringify(records).includes(png));
-    assert.match(redactMediaText(text), /\nDone\.$/);
-    text = inline(jpeg, "image/jpeg") + "\nDone";
-    assert.deepEqual(await run({}), [inline(jpeg, "image/jpeg")]);
-    assert.match(redactMediaText(text), /\nDone$/);
-});
-
-test("浏览器和 Node 的实际解码入口对折行与无补位 Base64 一致", async () => {
-    const require = createRequire(import.meta.resolve("@infinite-canvas/model-runtime/image-data"));
-    const nodeUrl = pathToFileURL(require.resolve("data-uri-to-buffer"));
-    const node = await import(nodeUrl.href);
-    const browser = await import(new URL("./index.js", nodeUrl).href);
-    for (const [base64, mime] of [[png, "image/png"], [jpeg, "image/jpeg"], [webp, "image/webp"], [gif, "image/gif"]]) {
-        const unpadded = base64.replace(/=+$/, "");
-        for (const encoded of [base64, unpadded, unpadded.match(/.{1,31}/g)!.join("\n"), "%" + unpadded.charCodeAt(0).toString(16) + unpadded.slice(1)]) {
-            const value = `data:${mime};base64,${encoded}`;
-            const range = mediaDataUrlRanges(value + "\nDone.")[0];
-            assert.equal(range.value, value);
-            const normalized = normalizedBase64DataUrl(range.value);
-            assert.deepEqual(new Uint8Array(node.dataUriToBuffer(normalized).buffer), new Uint8Array(Buffer.from(base64, "base64")));
-            assert.deepEqual(new Uint8Array(browser.dataUriToBuffer(normalized).buffer), new Uint8Array(node.dataUriToBuffer(normalized).buffer));
-            assert.match(redactMediaText(value + "\nDone."), /\nDone\.$/);
-        }
+    const query = () => queryImageTask({ ...run, taskId: "task-1" }, host);
+    for (payload of [{ status: "processing" }, { status: "failed" }, { status: "failed", error: { message: " " } }, "not JSON"]) assert.deepEqual(await query(), { status: "pending" });
+    for (status of [0, 429, 500, 503, 504]) {
+        assert.deepEqual(await query(), { status: "pending", retryAfterMs: status ? 5000 : undefined });
+    }
+    status = 404;
+    await assert.rejects(query(), { code: "MODEL_TASK_PAUSED", message: /原任务已受理.*主站原错/ });
+    status = 200;
+    payload = { status: "failed", http_status: 503, error: { type: "scheduler", message: "主站原错" } };
+    await assert.rejects(query(), { code: "MODEL_TASK_FAILED", message: "主站原错" });
+    payload = { status: "failed", error: { message: "主站原错" } };
+    await assert.rejects(query(), { code: "MODEL_TASK_FAILED", message: "主站原错" });
+    payload = { status: "unknown", error: { type: "result_unknown", message: "主站原错" } };
+    await assert.rejects(query(), { code: "MODEL_RESULT_UNCERTAIN", message: /先在主站核对原任务[\s\S]*主站原错/ });
+    for (payload of [{ status: "unknown" }, { status: "failed", error: { type: "result_unknown" } }, { status: "failed", error: { type: "image_result_unavailable" } }, { status: "completed" }, { status: "completed", image_url: "https://external.invalid/x" }]) {
+        await assert.rejects(query(), { code: "MODEL_RESULT_UNCERTAIN" });
     }
 });
 
-test("GIF 注释中的分号不是图片结尾，折行后编码必须完整读取并脱敏", async (t) => {
-    const bytes = Buffer.from(gif, "base64");
-    const encoded = Buffer.concat([bytes.subarray(0, 19), Buffer.from([0x21, 0xfe, 2, 0x61, 0x3b, 0]), bytes.subarray(19)]).toString("base64");
-    const value = `data:image/gif;base64,${encoded.slice(0, 32)}\n${encoded.slice(32)}`;
-    const text = value + "\nDone.";
+test("Node 传输收到响应头后仍执行单次提交与查询超时，用户取消不变", async (t) => {
+    const timeoutMs = 200;
+    const seen: string[] = [];
+    let completed = 0;
+    let onHeaders: (() => void) | undefined;
+    const server = createServer((req, res) => {
+        seen.push(req.method!);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.write('{"id":"task-1","status":"pending","padding":"');
+        const ticker = setInterval(() => res.write("x"), 10);
+        const finish = setTimeout(() => { completed++; res.end('"}'); }, timeoutMs * 4);
+        res.on("close", () => { clearInterval(ticker); clearTimeout(finish); });
+        onHeaders?.();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    const { port } = server.address() as { port: number };
+    const localHost = { ...host, mapUrl: (url: string) => `http://127.0.0.1:${port}${new URL(url).pathname}` };
+    const timed = { ...run, options: { ...run.options, timeoutMs } };
+    await assert.rejects(submitImageTask(timed, localHost), { code: "MODEL_RESULT_UNCERTAIN" });
+    assert.deepEqual(await queryImageTask({ ...timed, taskId: "task-1" }, localHost), { status: "pending", retryAfterMs: undefined });
+    const stop = new AbortController();
+    onHeaders = () => stop.abort();
+    await assert.rejects(submitImageTask({ ...timed, signal: stop.signal }, localHost), axios.isCancel);
+    assert.deepEqual(seen, ["POST", "GET", "POST"]);
+    assert.equal(completed, 0);
+});
+
+test("GET 200 正文断流仍按原号查询，不补发 POST", async (t) => {
+    let queries = 0;
+    let posts = 0;
+    const server = createServer((req, res) => {
+        if (req.method === "POST") {
+            posts++;
+            res.writeHead(202, { "Content-Type": "application/json" }).end('{"id":"task-1"}');
+        } else if (req.url === "/v1/images/tasks/task-1") {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            if (++queries === 1) res.write('{"status":', () => setImmediate(() => res.destroy()));
+            else res.end(JSON.stringify(completed));
+        } else if (req.url === new URL(contentUrl).pathname) {
+            res.writeHead(200, { "Content-Type": "image/png" }).end(Buffer.from(png, "base64"));
+        } else res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    const { port } = server.address() as { port: number };
+    const localHost = { ...host, mapUrl: (url: string) => `http://127.0.0.1:${port}${new URL(url).pathname}` };
+    const { id: taskId } = await submitImageTask(run, localHost);
+    const statuses: (number | undefined)[] = [];
+    const query = () => queryImageTask({ ...run, taskId, onUpstream: ({ status }) => statuses.push(status) }, localHost);
+    assert.deepEqual(await query(), { status: "pending", retryAfterMs: undefined });
+    assert.equal((await query()).status, "completed");
+    assert.deepEqual(statuses, [200, 200]);
+    assert.equal(queries, 2);
+    assert.equal(posts, 1);
+});
+
+test("上游错误正文的相对链接签名不进入调用记录或终态错误", async (t) => {
     const records: unknown[] = [];
-    t.mock.method(axios, "request", async (request: any) => ({ data: { output: [{ type: "output_text", text }] }, status: 200, headers: {}, config: request }));
-    assert.equal(mediaDataUrlRanges(text)[0].value, value);
-    assert.deepEqual(await run({}, [], (record) => records.push(record)), [inline(encoded, "image/gif")]);
-    assert.ok(!JSON.stringify(records).includes(encoded.slice(32)));
-    assert.match(JSON.stringify(records), /Done\./);
+    t.mock.method(axios, "request", async (request: any) => response(request, {
+        status: "failed", error: { message: "读取失败：/v1/images/tasks/t/content/0?token=private-token（上游账号未启用生图）" },
+    }));
+    await assert.rejects(queryImageTask({ ...run, taskId: "task-1", onUpstream: (entry) => records.push(entry) }, host), {
+        code: "MODEL_TASK_FAILED", message: "读取失败：[参考素材链接]（上游账号未启用生图）",
+    });
+    assert.equal(records.length, 1);
+    assert.doesNotMatch(JSON.stringify(records), /private-token/);
 });
 
-test("截断 GIF 注释不暴露后半段；完整 GIF 后的 Ow 仍是普通说明", async (t) => {
-    const bytes = Buffer.from(gif, "base64");
-    const broken = Buffer.concat([bytes.subarray(0, 19), Buffer.from([0x21, 0xfe, 2, 0x61, 0x3b, 0]), bytes.subarray(19, -1)]).toString("base64");
-    let text = `data:image/gif;base64,${broken.slice(0, 32)}\n${broken.slice(32)}`;
-    const records: any[] = [];
-    t.mock.method(axios, "request", async (request: any) => ({ data: { output: [{ type: "output_text", text }] }, status: 200, headers: {}, config: request }));
-    await assert.rejects(run({}, [], (record) => records.push(record)), { code: "MODEL_RESULT_MISSING" });
-    assert.ok(!JSON.stringify(records).includes(broken.slice(32)));
-    text = inline(gif, "image/gif") + "\nOw";
-    assert.deepEqual(await run({}, [], (record) => records.push(record)), [inline(gif, "image/gif")]);
-    assert.match(records.at(-1).response.output[0].text, /\nOw$/);
-    assert.equal(redactMediaText("metadata:pending, retry later."), "metadata:pending, retry later.");
-});
-
-test("GIF 纯文本扩展是合法图片，按真实容器结尾读取", async (t) => {
-    const bytes = Buffer.from(gif, "base64");
-    const extension = Buffer.from([0x21, 1, 12, 0, 0, 0, 0, 1, 0, 1, 0, 1, 1, 0, 1, 1, 65, 0]);
-    const encoded = Buffer.concat([bytes.subarray(0, 19), extension, bytes.subarray(19)]).toString("base64");
-    t.mock.method(axios, "request", async (request: any) => ({ data: { output: [{ b64_json: encoded }] }, status: 200, headers: {}, config: request }));
-    assert.deepEqual(await run({}), [inline(encoded, "image/gif")]);
-});
-
-test("JPEG 元数据和 PNG 文本块中的结束标记不截断输出或泄露统计", async (t) => {
-    const jpg = Buffer.from(jpeg, "base64");
-    const pngBytes = Buffer.from(png, "base64");
-    const fakeEnd = pngBytes.subarray(-12);
-    let keyword = "note";
-    while ((pngBytes.length - 12 + 8 + keyword.length + 1 + 12) % 3) keyword += "x";
-    const body = Buffer.concat([Buffer.from("tEXt" + keyword + "\0"), fakeEnd]);
-    const chunk = Buffer.alloc(body.length + 8);
-    chunk.writeUInt32BE(body.length - 4);
-    body.copy(chunk, 4);
-    chunk.writeUInt32BE(crc32(body), chunk.length - 4);
-    const cases = [
-        { bytes: Buffer.concat([jpg.subarray(0, 2), Buffer.from([255, 254, 0, 7, 65, 255, 217, 66, 67]), jpg.subarray(2)]), split: 12, mime: "image/jpeg", cut: 2 },
-        { bytes: Buffer.concat([Buffer.from([255, 216, 255, 225, 0, 8, 65, 66, 67, 68, 255, 217]), jpg.subarray(2)]), split: 16, mime: "image/jpeg", cut: 2 },
-        { bytes: Buffer.concat([pngBytes.subarray(0, -12), chunk, fakeEnd]), split: (pngBytes.length - 12 + body.length + 4) / 3 * 4, mime: "image/png", cut: 12 },
-    ];
-    let text = "";
+test("无效的相对结果地址不下载，签名不进入调用记录", async (t) => {
     const records: unknown[] = [];
-    t.mock.method(axios, "request", async (request: any) => ({ data: { output: [{ type: "output_text", text }] }, status: 200, headers: {}, config: request }));
-    for (const value of cases) {
-        for (const truncated of [false, true]) {
-            const encoded = (truncated ? value.bytes.subarray(0, -value.cut) : value.bytes).toString("base64");
-            text = `data:${value.mime};base64,${encoded.slice(0, value.split)}\n${encoded.slice(value.split)}`;
-            if (truncated) await assert.rejects(run({}, [], (record) => records.push(record)), { code: "MODEL_RESULT_MISSING" });
-            else assert.deepEqual(await run({}, [], (record) => records.push(record)), [inline(encoded, value.mime)]);
-            assert.ok(!JSON.stringify(records.at(-1)).includes(encoded.slice(value.split)));
-        }
+    t.mock.method(axios, "request", async (request: any) => response(request, {
+        status: "completed", result: { data: [{ url: "/result?token=private-one" }] }, image_url: "../result?token=private-two",
+    }));
+    t.mock.method(globalThis, "fetch", async () => assert.fail("不能下载相对地址"));
+    await assert.rejects(queryImageTask({ ...run, taskId: "task-1", onUpstream: (entry) => records.push(entry) }, host), { code: "MODEL_RESULT_UNCERTAIN" });
+    assert.equal(records.length, 1);
+    assert.doesNotMatch(JSON.stringify(records), /private-one|private-two/);
+});
+
+test("只下载第一个结果，不带凭据，不跟重定向；签名地址不进入调用记录", async (t) => {
+    const records: unknown[] = [];
+    const invalid = { url: `blob:${root}/expired` };
+    const data = [invalid, ...completed.result.data];
+    t.mock.method(axios, "request", async (request: any) => response(request, { ...completed, result: { data } }));
+    const download = t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
+        assert.equal(url, contentUrl);
+        assert.equal(options.credentials, "omit");
+        assert.equal(options.redirect, "manual");
+        assert.equal(options.headers, undefined);
+        return new Response(Buffer.from(png, "base64"));
+    });
+    const result = await queryImageTask({ ...run, taskId: "task-1", onUpstream: (entry) => records.push(entry) }, host);
+    assert.equal(result.status, "completed");
+    if (result.status === "completed") assert.equal(await host.toDataUrl(result.blob), inline);
+    assert.equal(download.mock.callCount(), 1);
+    assert.doesNotMatch(JSON.stringify(records), /test-signature|\/second/);
+    data.splice(1);
+    await assert.rejects(queryImageTask({ ...run, taskId: "task-1" }, host), { code: "MODEL_RESULT_UNCERTAIN" });
+    assert.equal(download.mock.callCount(), 1);
+});
+
+test("下载 503 含 Retry-After 可继续；404、410、无效字节为结果不明", async (t) => {
+    t.mock.method(axios, "request", async (request: any) => response(request, completed));
+    const download = t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({ error: { type: "image_result_unavailable" } }), { status: 503, headers: { "retry-after": "4" } }));
+    const query = () => queryImageTask({ ...run, taskId: "task-1" }, host);
+    assert.deepEqual(await query(), { status: "pending", retryAfterMs: 4000 });
+    for (const status of [404, 410, 200]) {
+        download.mock.mockImplementation(async () => new Response("not an image", { status }));
+        await assert.rejects(query(), { code: "MODEL_RESULT_UNCERTAIN" });
     }
 });
 
-test("只有 JPEG 帧头而没有扫描和像素数据时，参考图零 POST 且输出拒收", async (t) => {
-    const bytes = Buffer.from(jpeg, "base64");
-    const bad = Buffer.concat([bytes.subarray(0, bytes.indexOf(Buffer.from([255, 218]))), Buffer.from([255, 217])]).toString("base64");
-    let requests = 0;
-    t.mock.method(axios, "request", async (request: any) => { requests++; return { data: { output: [{ b64_json: bad }] }, status: 200, headers: {}, config: request }; });
-    await assert.rejects(run({}, [inline(bad, "image/jpeg")]), { code: "MODEL_PARAMETER_INVALID" });
-    assert.equal(requests, 0);
-    await assert.rejects(run({}), { code: "MODEL_RESULT_MISSING" });
-    assert.equal(requests, 1);
-});
-
-test("结构化和 Markdown 输出都接受大小写混合的 Data URL", async (t) => {
-    let output: unknown[] = [{ type: "image", url: "DATA:image/png;base64," + png }];
-    t.mock.method(axios, "request", async (request: any) => ({ data: { output }, status: 200, headers: {}, config: request }));
-    assert.deepEqual(await run({}), [inline()]);
-    output = [{ type: "output_text", text: "![image](DaTa:image/png;base64," + png + ")" }];
-    assert.deepEqual(await run({}), [inline()]);
-});
-
-test("完整像素但缺失 JPEG/GIF 结束符或 WebP RIFF 字节的文件仍拒绝", async (t) => {
-    let output: unknown[] = [];
-    let requests = 0;
+test("兼容等待每张一单，查询 404 结束 await 且不自动补发", async (t) => {
+    let posts = 0;
+    let queries = 0;
+    let unavailable = false;
     t.mock.method(axios, "request", async (request: any) => {
-        requests++;
-        return { data: { output }, status: 200, headers: {}, config: request };
+        if (request.method === "post") return response(request, { id: `task-${++posts}` }, 202);
+        queries++;
+        if (unavailable) throw failure(request, 404);
+        return response(request, completed);
     });
-    for (const [data, mime, cut] of [[jpeg, "image/jpeg", 2], [gif, "image/gif", 1], [webp, "image/webp", 1]] as const) {
-        const truncated = Buffer.from(data, "base64").subarray(0, -cut).toString("base64");
-        const prior = requests;
-        if (mime !== "image/gif") {
-            await assert.rejects(run({}, [inline(truncated, mime)]), { code: "MODEL_PARAMETER_INVALID" });
-            assert.equal(requests, prior);
+    t.mock.method(globalThis, "fetch", async () => new Response(Buffer.from(png, "base64")));
+    assert.deepEqual(await executeModel({ ...run, action: "image", options: { count: 2 } }, host), [inline, inline]);
+    assert.equal(posts, 2);
+    assert.equal(queries, 2);
+    unavailable = true;
+    await assert.rejects(executeModel({ ...run, action: "image" }, host), { code: "MODEL_TASK_PAUSED", message: /原任务已受理/ });
+    assert.equal(posts, 3);
+    assert.equal(queries, 3);
+});
+
+test("兼容等待已拒绝后，仍在准备的槽不发新 POST", async (t) => {
+    let prepared = 0;
+    let posts = 0;
+    const waiting = Promise.withResolvers<void>();
+    const delayed = Promise.withResolvers<void>();
+    t.mock.method(axios, "request", async (request: any) => {
+        if (request.method === "post") {
+            await waiting.promise;
+            return response(request, { id: `task-${++posts}` }, 202);
         }
-        output = [{ type: "image", b64_json: truncated }];
-        await assert.rejects(run({}), { code: "MODEL_RESULT_MISSING" });
+        throw failure(request, 404);
+    });
+    await assert.rejects(executeModel({ ...run, action: "image", options: { count: 2 }, inputs: async () => ({ images: [inline] }) }, {
+        ...host,
+        toDataUrl: async (source) => {
+            if (++prepared > 1) {
+                waiting.resolve();
+                await delayed.promise;
+            }
+            return host.toDataUrl(source);
+        },
+    }), { code: "MODEL_TASK_PAUSED" });
+    delayed.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(prepared, 2);
+    assert.equal(posts, 1);
+});
+
+test("CLI execute 插件入口等待并保存图片，批次明确失败时原样返回且不补发", async (t) => {
+    let handler: (req: any, res: any) => Promise<void>;
+    const app = {
+        get() {}, put() {},
+        post(path: string, action: typeof handler) { if (path === "/api/models/execute") handler = action; },
+    };
+    const storage = {
+        async read(collection: string) {
+            if (collection === "privateChannels") return { value: [{ baseUrl: root, groups: [{ id: "image", apiKey: "test-key", models: [{ name: run.config.model, capability: "image", scriptId: call.scriptId }] }] }] };
+        },
+        async saveAsset(collection: string, key: string, stream: AsyncIterable<Buffer>, type: string) {
+            assert.equal(collection, "images");
+            assert.match(key, /^image:/);
+            assert.equal(type, "image/png");
+            const bytes = [];
+            for await (const chunk of stream) bytes.push(chunk);
+            assert.equal(Buffer.concat(bytes).toString("base64"), png);
+        },
+    };
+    mountModels(app as never, storage as never, {} as never);
+    let posts = 0;
+    let fail = false;
+    t.mock.method(axios, "request", async (request: any) => {
+        if (request.method === "post") return response(request, { id: `task-${++posts}` }, 202);
+        if (fail && request.url.endsWith("task-3")) return response(request, { status: "failed", error: { type: "scheduler", message: "主站原错" } });
+        return response(request, completed);
+    });
+    t.mock.method(globalThis, "fetch", async () => new Response(Buffer.from(png, "base64")));
+    async function invoke() {
+        const events: any[] = [];
+        await handler({ body: {
+            action: "image", options: { count: 2 },
+            call: { ...call, groupId: "image", model: run.config.model, systemPrompt: "", reasoningEffort: "auto" },
+        } }, { on() {}, writeHead() {}, flushHeaders() {}, end() {}, write: (line: string) => events.push(JSON.parse(line.slice(6))) });
+        return events.at(-1);
     }
+    const success = await invoke();
+    assert.equal(success.type, "result");
+    assert.equal(success.result.length, 2);
+    fail = true;
+    assert.deepEqual(await invoke(), { type: "error", code: "MODEL_TASK_FAILED", message: "主站原错" });
+    assert.equal(posts, 4);
+});
+
+test("调用记录脱敏保留图片后普通文本", () => {
+    const wrapped = png.slice(0, 40) + "\n" + png.slice(40);
+    const value = `data:image/png;base64,${wrapped}`;
+    assert.equal(mediaDataUrlRanges(value + "\nDone.")[0].value, value);
+    assert.match(redactMediaText(value + "\nDone."), /\nDone\.$/);
+    assert.doesNotMatch(JSON.stringify(traceValue({ data: wrapped, text: value })), /iVBOR/);
+    assert.equal(traceValue("ordinary words"), "ordinary words");
 });
 
 test("手工刷新对同 ID 自定义视频只更新规格，不替换脚本", () => {
@@ -316,26 +346,6 @@ test("手工刷新对同 ID 自定义视频只更新规格，不替换脚本", (
     assert.deepEqual(refreshUseGoodAIVideoModel(previous, catalog, [{ id: previous.scriptId }]), { ...previous, videoSpec: spec });
     assert.deepEqual(refreshUseGoodAIVideoModel(previous, catalog, [{ id: "usegoodai-video" }]), { ...previous, videoSpec: spec });
     assert.equal(refreshUseGoodAIVideoModel(previous, catalog, null), previous);
-});
-
-test("连续两张图片与折行图片后的说明被独立处理且全部脱敏", async (t) => {
-    const uri = inline();
-    const jpegUri = inline(jpeg, "image/jpeg");
-    let text = `结果：${uri}\n${jpegUri}\nDone.`;
-    const records: unknown[] = [];
-    t.mock.method(axios, "request", async (request: any) => ({ data: { output: [{ type: "output_text", text }] }, status: 200, headers: {}, config: request }));
-    assert.deepEqual(await run({}, [], (record) => records.push(record)), [uri, jpegUri]);
-    assert.ok(!JSON.stringify(records).includes(png));
-    assert.ok(!JSON.stringify(records).includes(jpeg));
-    assert.match(redactMediaText(text), /Done\.$/);
-    text = "image: data:image/png;base64," + png.slice(0, 40) + "\n" + png.slice(40) + "\nDone.";
-    assert.deepEqual(await run({}), [uri]);
-    assert.match(redactMediaText(text), /Done\.$/);
-    const raw = [...Buffer.from(png, "base64")].map((byte) => "%" + byte.toString(16).padStart(2, "0")).join("");
-    text = "image: data:image/png," + raw.slice(0, 60) + "\n" + raw.slice(60) + "\nDone.";
-    assert.deepEqual(await run({}), [uri]);
-    assert.ok(!redactMediaText(text).includes(raw.slice(60, 90)));
-    assert.match(redactMediaText(text), /Done\.$/);
 });
 
 test("沿用 geometry：手动像素无档位，undefined 旧意图仍保留原反推", () => {

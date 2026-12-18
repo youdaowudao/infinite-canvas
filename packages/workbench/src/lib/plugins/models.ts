@@ -1,7 +1,13 @@
 import type { GenerateVideoInput, ModelsCapability, ModelCapability, TasksCapability } from "@infinite-canvas/plugin-sdk";
 import type { CapabilityCallContext } from "@infinite-canvas/plugin-sdk/runtime";
 import type { AiTextMessage } from "@infinite-canvas/shared/model-execution";
-import { requestEdit, requestGeneration, requestImageQuestion } from "@workbench/services/api/image";
+import { prepareImageRequest, requestImageQuestion } from "@workbench/services/api/image";
+import { models } from "@workbench/services/api/models/runtime";
+import { buildImageReferencePromptText } from "@workbench/lib/image-reference-prompt";
+import { redactReferenceLinks } from "@infinite-canvas/model-runtime/script";
+import { isUseGoodAIImageScript } from "@infinite-canvas/model-runtime/usegoodai-image-task";
+import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
+import { PluginError } from "@infinite-canvas/shared/plugins";
 import { requestVideoGeneration, storeGeneratedVideo } from "@workbench/services/api/video";
 import { imageToDataUrl } from "@workbench/services/image-storage";
 import { defaultVideoReferenceMode, getModelConfigIssue, modelOptionLabel, selectableModelsByCapability, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
@@ -57,10 +63,21 @@ export const workspaceModelMethods: ModelsCapability = {
         signal.throwIfAborted();
         const config = modelConfig("image", input.model, { count: String(input.count ?? 1), ...(input.size === undefined ? {} : { size: input.size }) });
         const images = references(input.references ?? []);
-        const items = images.length ? await requestEdit(config, input.prompt, images, { signal }) : await requestGeneration(config, input.prompt, { signal });
-        const result = await Promise.all(items.map(async item => {
-            try { return await imageToDataUrl({ dataUrl: item.dataUrl }, { signal }); }
-            catch (error) { if (signal.aborted) throw error; return item.dataUrl; }
+        const request = await prepareImageRequest(config, images.length ? buildImageReferencePromptText(input.prompt, images) : input.prompt, images);
+        let items: string[];
+        try { items = await models.generateImages(request, { signal }); }
+        catch (error) {
+            signal.throwIfAborted();
+            if (isUseGoodAIImageScript(request.call) && error instanceof ModelExecutionError && (error.detail || ["MODEL_TASK_FAILED", "MODEL_TASK_PAUSED", "MODEL_RESULT_UNCERTAIN"].includes(error.code))) {
+                const failure = new PluginError("PLUGIN_IMAGE_GENERATION_FAILED");
+                failure.message = redactReferenceLinks(error.message);
+                throw failure;
+            }
+            throw error;
+        }
+        const result = await Promise.all(items.map(async (dataUrl) => {
+            try { return await imageToDataUrl({ dataUrl }, { signal }); }
+            catch (error) { if (signal.aborted) throw error; return dataUrl; }
         }));
         signal.throwIfAborted();
         return { images: result };

@@ -201,26 +201,32 @@ test("真实 model.call.finished 失败事件对内嵌 Data URL 脱敏，调用�
         scripts: useCallScriptStore.getState(), options: { count: 1 }, onUpstream: options?.onUpstream }, {
         mapUrl: (url) => url, toBlob: async () => new Blob(), toDataUrl: async () => "", toPublicUrl: async () => "",
     }) });
-    await assert.rejects(observed.generateImages({ call: { ...callFor(script.id), model: "nano-banana-2" }, prompt: "test", images: [], options: {} as never }), { message: raw });
+    const assertUncertain = () => assert.rejects(observed.generateImages({ call: { ...callFor(script.id), model: "nano-banana-2" }, prompt: "test", images: [], options: {} as never }), (error: Error & { code?: string }) => {
+        assert.equal(error.code, "MODEL_RESULT_UNCERTAIN");
+        assert.match(error.message, /先在主站核对原任务/);
+        assert.ok(error.message.endsWith(raw));
+        return true;
+    });
+    await assertUncertain();
     assert.equal(events.length, 1);
     assert.ok(!JSON.stringify(events[0]).includes("iVBORw0KGgo"));
     assert.ok(!JSON.stringify(events[0]).includes("VBORw0KGgo"));
     raw = "upstream: ![image](data:image/png,%89%50%4e%47%0d%0a%1a%0a)";
-    await assert.rejects(observed.generateImages({ call: { ...callFor(script.id), model: "nano-banana-2" }, prompt: "test", images: [], options: {} as never }), { message: raw });
+    await assertUncertain();
     assert.equal(events.length, 2);
     assert.ok(!JSON.stringify(events[1]).includes("%89%50%4e"));
     raw = "upstream: data:,%89%50%4e%47%0d%0a%1a%0a";
-    await assert.rejects(observed.generateImages({ call: { ...callFor(script.id), model: "nano-banana-2" }, prompt: "test", images: [], options: {} as never }), { message: raw });
+    await assertUncertain();
     assert.equal(events.length, 3);
     assert.ok(!JSON.stringify(events[2]).includes("%89%50%4e"));
     const gif = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
     raw = `upstream: data:image/gif;base64,${gif}\ndata:image/gif;base64,${gif}\nDone.`;
-    await assert.rejects(observed.generateImages({ call: { ...callFor(script.id), model: "nano-banana-2" }, prompt: "test", images: [], options: {} as never }), { message: raw });
+    await assertUncertain();
     assert.ok(!JSON.stringify(events.at(-1)).includes(gif));
     assert.match(events.at(-1).errorMessage, /Done\.$/);
     const percent = [...Buffer.from(gif, "base64")].map((byte) => "%" + byte.toString(16).padStart(2, "0")).join("");
     raw = "error: data:image/gif," + percent.slice(0, 60) + "\n" + percent.slice(60) + "\nDone.";
-    await assert.rejects(observed.generateImages({ call: { ...callFor(script.id), model: "nano-banana-2" }, prompt: "test", images: [], options: {} as never }), { message: raw });
+    await assertUncertain();
     assert.ok(!JSON.stringify(events.at(-1)).includes(percent.slice(60, 90)));
     assert.match(events.at(-1).errorMessage, /Done\.$/);
 });

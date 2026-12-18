@@ -49,7 +49,7 @@ export type CallRecord = ModelCallStarted & Partial<Pick<ModelCallFinished, "fin
     status: ModelCallFinished["status"] | "running" | "interrupted";
 };
 
-export const kinds: Record<ModelCallKind, string> = { image: "图片生成", text: "文本生成", audio: "音频生成", video: "视频生成", "video-query": "视频查询", chat: "聊天", summary: "对话摘要" };
+export const kinds: Record<ModelCallKind, string> = { image: "图片生成", text: "文本生成", audio: "音频生成", video: "视频生成", "video-query": "视频查询", "image-query": "图片查询", chat: "聊天", summary: "对话摘要" };
 export const statuses: Record<CallRecord["status"], string> = { running: "进行中", success: "成功", failed: "失败", cancelled: "已取消", interrupted: "结果未确认" };
 export const number = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 });
 
@@ -151,17 +151,19 @@ export async function createStatistics(ctx: PluginContext) {
         notify();
     });
     ctx.on("model.call.started", (event) => {
-        // 视频查询不单独成行，结果合并到对应的视频生成记录。
-        if (!ctx.signal.aborted && snapshot.settings.recordingEnabled && event.kind !== "video-query") void update([{ ...compactEvent(event, capture()), status: "running" }, ...snapshot.records]);
+        // 任务查询不单独成行，终态合并到对应的生成记录。
+        if (!ctx.signal.aborted && snapshot.settings.recordingEnabled && event.kind !== "video-query" && event.kind !== "image-query") void update([{ ...compactEvent(event, capture()), status: "running" }, ...snapshot.records]);
     });
     ctx.on("model.call.finished", (event) => {
         if (ctx.signal.aborted) return;
         if (event.kind === "video-query") return void finishVideo(event);
+        if (event.kind === "image-query") return void finishImage(event);
         if (!snapshot.records.some((record) => record.id === event.id && record.status === "running")) return;
         const next = compactEvent(event, capture());
         // 提交后需要查询结果的视频保持进行中，直到查询得到最终结果。
-        const waiting = event.kind === "video" && event.status === "success" && event.response?.video?.taskId && !event.response.video.completed;
-        void update(snapshot.records.map((record) => record.id === event.id ? (waiting ? { ...next, status: "running" } : next) : record));
+        const waiting = event.status === "success" && (event.imageTask === "waiting" || event.kind === "video" && event.response?.video?.taskId && !event.response.video.completed);
+        const uncertain = event.kind === "image" && event.status === "failed" && ["MODEL_TASK_PAUSED", "MODEL_RESULT_UNCERTAIN"].includes(event.errorCode ?? "");
+        void update(snapshot.records.map((record) => record.id === event.id ? (waiting ? { ...next, status: "running" } : uncertain ? { ...next, status: "interrupted" } : next) : record));
     });
     // 仍在生成的查询不写记录；最终结果更新状态、总耗时，并追加最后一次查询的实际请求。
     const finishVideo = (event: ModelCallFinished) => {
@@ -177,6 +179,25 @@ export async function createStatistics(ctx: PluginContext) {
             errorMessage: event.errorMessage,
             errorCode: event.errorCode,
             ...(record.response && { response: { ...record.response, taskStatus: event.response?.taskStatus ?? "failed" } }),
+            ...(record.upstream && query.upstream && { upstream: [...record.upstream, ...query.upstream] }),
+        } : record));
+    };
+    const finishImage = (event: ModelCallFinished) => {
+        if (!event.originCallId || event.status === "cancelled") return;
+        const uncertain = event.errorCode === "MODEL_RESULT_UNCERTAIN";
+        if (event.imageTask !== "completed" && event.errorCode !== "MODEL_TASK_FAILED" && !uncertain) return;
+        const target = snapshot.records.find((record) => record.id === event.originCallId && record.kind === "image" &&
+            (record.status === "running" || record.status === "interrupted" && record.errorCode === undefined));
+        if (!target) return;
+        const query = compactEvent(event, capture());
+        void update(snapshot.records.map((record) => record === target ? {
+            ...record,
+            status: uncertain ? "interrupted" : event.status,
+            finishedAt: event.finishedAt,
+            durationMs: event.finishedAt - record.startedAt,
+            errorMessage: event.errorMessage,
+            errorCode: event.errorCode,
+            ...(query.response && { response: query.response }),
             ...(record.upstream && query.upstream && { upstream: [...record.upstream, ...query.upstream] }),
         } : record));
     };

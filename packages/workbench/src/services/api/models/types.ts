@@ -10,6 +10,8 @@ type ModelTaskWaitOptions = {
     target?: ModelTaskTarget;
     onTerminalFailure?: (snapshot: ModelTask) => void;
 };
+export type ImageTaskQuery = { call: ImageModelRequest["call"]; taskId: string; timeoutMs: number; originCallId?: string };
+export type ImageTaskState = { status: "pending"; retryAfterMs?: number } | { status: "completed"; blob: Blob };
 export type VideoGenerationResult = { blob?: Blob; url?: string; mimeType?: string };
 export type VideoGenerationTask = VideoTaskIdentity & { result?: VideoGenerationResult };
 export type VideoTaskSubmission = { id: string } | { result: VideoGenerationResult };
@@ -24,6 +26,9 @@ export interface ModelAdapter {
         wait: (taskId: string, options?: ModelTaskWaitOptions) => Promise<ModelTask>;
         cancel: (taskId: string, target?: ModelTaskTarget, signal?: AbortSignal) => Promise<ModelTask | void>;
     };
+    /** 本地模式由 tasks 适配器观察，只有 Web 直接持有上游任务号。 */
+    createImageTask?(request: ImageModelRequest, options?: ModelRequestOptions): Promise<{ id: string; originCallId?: string }>;
+    queryImageTask?(request: ImageTaskQuery, options?: ModelRequestOptions): Promise<ImageTaskState>;
     generateImages(request: ImageModelRequest, options?: ModelRequestOptions): Promise<string[]>;
     generateText(request: TextModelRequest, options: ModelRequestOptions & { onEvent: (event: ModelTextEvent) => void }): Promise<string>;
     generateAudio(request: AudioModelRequest, options?: ModelRequestOptions): Promise<Blob | string>;

@@ -1,7 +1,7 @@
 /**
  * 一次模型操作；视频提交与每次查询分别发出事件（订阅方可按任务标识合并），聊天按每轮模型请求记录。
  */
-export type ModelCallKind = "image" | "text" | "audio" | "video" | "video-query" | "chat" | "summary";
+export type ModelCallKind = "image" | "text" | "audio" | "video" | "video-query" | "image-query" | "chat" | "summary";
 
 /**
  * 可供插件订阅的调用摘要：请求与返回只含便于排查的文本和数量，实际请求见 ModelCallUpstream。
@@ -48,6 +48,8 @@ export type ModelCallStarted = {
     groupName?: string;
     startedAt: number;
     request?: ModelCallRequest;
+    /** 图片查询关联的原提交记录；不随请求摘要设置隐藏。 */
+    originCallId?: string;
 };
 
 export type ModelCallUsage = {
@@ -66,6 +68,7 @@ export type ModelCallFinished = ModelCallStarted & {
     /** 宿主错误码，便于区分配置、任务或网络失败。 */
     errorCode?: string;
     usage?: ModelCallUsage;
+    imageTask?: "waiting" | "completed";
     response?: ModelCallResponse;
     /** 图片、音频与视频调用实际发给模型服务的请求，空数组表示未发出请求；文本与聊天不记录。 */
     upstream?: ModelCallUpstream[];

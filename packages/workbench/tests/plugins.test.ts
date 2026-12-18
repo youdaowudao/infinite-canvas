@@ -516,6 +516,32 @@ test("跨项目操作不能写回；订阅自动清理，模型响应不能跨�
     assert.equal(other.getSnapshot().revision, 0);
 });
 
+test("图片插件能力保留 Gemini 异步原任务提示和明确失败原因", async (t) => {
+    await activate("export default {};");
+    const { ModelExecutionError } = await import("@infinite-canvas/shared/model-http");
+    const { initializeModels, models: initialized } = await import("../src/services/api/models/runtime");
+    const { defaultConfig, useConfigStore } = await import("../src/stores/use-config-store");
+    const { callScriptsReady } = await import("../src/stores/use-call-script-store");
+    await callScriptsReady;
+    const previous = useConfigStore.getState().config;
+    const model = { name: "nano-banana-2", capability: "image" as const, scriptId: "usegoodai-responses-image" };
+    useConfigStore.setState({ config: { ...defaultConfig, imageModel: `group::${model.name}`, channels: [{ id: "channel", name: "测试", baseUrl: "https://api.usegoodai.com", groups: [{ id: "group", name: "组", apiKey: "test", models: [model] }] }] } });
+    const canvas = canvasFixture("one");
+    setPluginCanvas(canvas);
+    t.after(async () => { await deactivatePlugin("test"); setPluginCanvas(null); await canvas.close(); useConfigStore.setState({ config: previous }); });
+    const bound = getPluginContext("test")!.canvas();
+    let failure: InstanceType<typeof ModelExecutionError>;
+    const unused = async () => { throw new Error("UNUSED"); };
+    const adapter = initialized ?? { generateImages: unused, generateText: unused, generateAudio: unused, createVideoTask: unused, queryVideoTask: unused, fetchText: unused };
+    if (!initialized) initializeModels(adapter);
+    const generateImages = t.mock.method(adapter, "generateImages", async () => { throw failure; });
+    for (const [code, message] of [["MODEL_RESULT_UNCERTAIN", "请先在主站核对原任务。"], ["MODEL_TASK_PAUSED", "原任务已受理：任务暂不可见"], ["MODEL_TASK_FAILED", "上游明确失败"]] as const) {
+        failure = new ModelExecutionError(code, message);
+        await assert.rejects(bound.models.generateImage({ prompt: "测试" }), { code: "PLUGIN_IMAGE_GENERATION_FAILED", message });
+    }
+    assert.equal(generateImages.mock.callCount(), 3);
+});
+
 test("浏览器从 npm 解析版本、验证包与完整性；失败保留原安装", async (t) => {
     assert.equal(pluginPackageSchema.safeParse({ ...pkg, infiniteCanvas: { ...pkg.infiniteCanvas, id: "plugin-manager" } }).success, false);
     const metadata = { ...pkg, infiniteCanvas: { ...pkg.infiniteCanvas, icon: "icon.svg", readme: "GUIDE.md" } };

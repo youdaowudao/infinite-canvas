@@ -6,9 +6,9 @@ import type { ModelExecutionConfig } from "@infinite-canvas/shared/model-executi
 import type { ModelCallUpstream } from "@infinite-canvas/shared/model-calls";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import { mediaDataUrlRanges } from "./image-data.js";
-import { useGoodAIImageScript } from "./call-scripts/usegoodai.js";
 
-type RequestOptions = { redactReferenceLinks?: boolean; timeout?: number; signal?: AbortSignal; onUpstream?: (entry: ModelCallUpstream) => void };
+type TraceLinks = boolean | "image-task";
+type RequestOptions = { redactReferenceLinks?: TraceLinks; timeout?: number; signal?: AbortSignal; onUpstream?: (entry: ModelCallUpstream) => void };
 
 export type PluginHttpOptions = {
     headers?: Record<string, string>;
@@ -26,7 +26,7 @@ export type PluginPollOptions = { intervalMs?: number; timeoutMs?: number };
 
 export type ScriptArgs = {
     capability: ModelCapability;
-    redactReferenceLinks?: boolean;
+    redactReferenceLinks?: TraceLinks;
     script: string;
     config: ModelExecutionConfig;
     prompt?: string;
@@ -41,6 +41,7 @@ export type ScriptArgs = {
     /** 记录脚本实际发给模型服务的请求与返回。 */
     onUpstream?: (entry: ModelCallUpstream) => void;
     taskId?: string;
+    beforeSubmit?: () => Promise<void>;
 };
 
 export type ScriptHost = {
@@ -73,7 +74,13 @@ function kilobytes(bytes: number) {
 }
 
 /** 编码数据只保留类型和大小，避免把图片、音视频内容写进调用记录。 */
-export function redactReferenceLinks(value: string) {
+// 原始 Unicode 标点或符号属于错误正文；URL 中的同类字符应为百分号编码。
+const imageLinkChar = String.raw`(?:(?![\s"'<>,;()]|(?=[^\x00-\x7f])[\p{P}\p{S}]).)`;
+const imageTaskLinks = new RegExp(String.raw`(?:https?://${imageLinkChar}+|(?:\.{1,2}/|/|\bv1/images/tasks/)(?:(?!\?)${imageLinkChar})*\?${imageLinkChar}+)`, "giu");
+const imageTaskTokens = new RegExp(`([?&]token=)(?:(?![&#])${imageLinkChar})+`, "giu");
+
+export function redactReferenceLinks(value: string, mode: TraceLinks = true) {
+    if (mode === "image-task") return value.replace(imageTaskLinks, "[参考素材链接]").replace(imageTaskTokens, "$1***");
     return value.replace(/https?:\/\/[^\s"'<>]+/gi, "[参考素材链接]");
 }
 /** 仅对记录副本处理，原回包和原始异常仍由调用方使用。 */
@@ -88,9 +95,9 @@ export function redactMediaText(value: string) {
     return result + value.slice(cursor);
 }
 
-export function traceValue(value: unknown, redact = false, imageField = false): unknown {
+export function traceValue(value: unknown, redact: TraceLinks = false, imageField = false): unknown {
     if (typeof value === "string") {
-        if (redact) value = redactReferenceLinks(value);
+        if (redact) value = redactReferenceLinks(value, redact);
         const dataUrl = value.match(/^data:([^;,]*)[;,]/);
         if (dataUrl) return value.includes(",") ? redactMediaText(value) : `[${dataUrl[1] || "数据"}，${kilobytes(value.length * 0.75)}]`;
         if ((imageField && /^[A-Za-z0-9+/=_%\s-]+$/.test(value)) || (value.length > 1000 && /^[A-Za-z0-9+/=_-]+$/.test(value))) {
@@ -111,6 +118,7 @@ export function traceValue(value: unknown, redact = false, imageField = false): 
     }
     if (Array.isArray(value)) return value.map((item) => traceValue(item, redact));
     if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([name, item]) => [name,
+        redact === "image-task" && ["url", "image_url", "poll_url"].includes(name) && typeof item === "string" ? "[参考素材链接]" :
         traceValue(item, redact, name === "b64_json" || name === "image_base64" ||
             (["data", "url", "image_url"].includes(name) && typeof item === "string" &&
                 /^(?:iVBORw0KGgo|\/9j\/|UklGR|R0lGOD)/.test(decodeMediaValue(item)))),
@@ -133,7 +141,7 @@ function traceHeaders(headers: unknown) {
     return Object.fromEntries(Object.entries({ ...(headers as Record<string, unknown>) }).map(([name, value]) => [name, secretName.test(name) ? "***" : String(value)]));
 }
 
-async function traceRequest(request: AxiosRequestConfig, onUpstream: RequestOptions["onUpstream"], redact = false, onHttpError?: ScriptHost["onHttpError"]) {
+async function traceRequest(request: AxiosRequestConfig, onUpstream: RequestOptions["onUpstream"], redact: TraceLinks = false, onHttpError?: ScriptHost["onHttpError"]) {
     const entry: ModelCallUpstream | undefined = onUpstream && { method: (request.method || "get").toUpperCase(), url: traceUrl(axios.getUri(request)), headers: traceHeaders(request.headers), body: traceValue(request.data, redact) };
     let response: AxiosResponse;
     try {
@@ -141,7 +149,10 @@ async function traceRequest(request: AxiosRequestConfig, onUpstream: RequestOpti
     } catch (error) {
         const failed = axios.isAxiosError(error) ? error.response : undefined;
         if (failed && onHttpError) await onHttpError(failed.request?.responseURL || axios.getUri(failed.config), failed.status, failed.config.headers, failed.data);
-        if (entry) onUpstream?.({ ...entry, status: failed?.status, response: traceValue(failed?.data, redact), error: redactMediaText(redact ? redactReferenceLinks(error instanceof Error ? error.message : String(error)) : error instanceof Error ? error.message : String(error)) });
+        if (entry) {
+            const message = error instanceof Error ? error.message : String(error);
+            onUpstream?.({ ...entry, status: failed?.status, response: traceValue(failed?.data, redact), error: redactMediaText(redact ? redactReferenceLinks(message, redact) : message) });
+        }
         throw error;
     }
     if (response.status >= 400 && onHttpError) await onHttpError(response.request?.responseURL || axios.getUri(response.config), response.status, response.config.headers, response.data);
@@ -181,7 +192,21 @@ function createPluginHttp(config: ModelExecutionConfig, host: ScriptHost, option
 function createPluginRequest(config: ModelExecutionConfig, host: ScriptHost, options?: RequestOptions) {
     return async (requestConfig: AxiosRequestConfig & { url: string }) => {
         const url = /^https?:/i.test(requestConfig.url) ? requestConfig.url : config.baseUrl.replace(/\/+$/, "") + "/" + requestConfig.url.replace(/^\//, "");
-        const response = await traceRequest({ timeout: options?.timeout, ...requestConfig, responseType: requestConfig.responseType === "blob" ? "arraybuffer" : requestConfig.responseType, url: host.mapUrl(url), signal: options?.signal }, options?.onUpstream, options?.redactReferenceLinks, host.onHttpError);
+        const deadline = options?.redactReferenceLinks === "image-task" && options.timeout ? AbortSignal.timeout(options.timeout) : undefined;
+        const signal = deadline && options?.signal ? AbortSignal.any([options.signal, deadline]) : deadline ?? options?.signal;
+        let response: AxiosResponse;
+        try {
+            response = await traceRequest({
+                timeout: deadline ? undefined : options?.timeout,
+                ...requestConfig,
+                responseType: requestConfig.responseType === "blob" ? "arraybuffer" : requestConfig.responseType,
+                url: host.mapUrl(url),
+                signal,
+            }, options?.onUpstream, options?.redactReferenceLinks, host.onHttpError);
+        } catch (error) {
+            if (deadline?.aborted && !options?.signal?.aborted && axios.isCancel(error)) throw new axios.AxiosError("Request timed out", "ETIMEDOUT");
+            throw error;
+        }
         if (response.data?.error) throw new axios.AxiosError("Model request failed", undefined, response.config, response.request, response);
         return requestConfig.responseType === "blob" && !(response.data instanceof Blob) ? new Blob([response.data], { type: response.headers["content-type"] as string }) : response.data;
     };
@@ -235,7 +260,7 @@ async function streamModelEvents(config: ModelExecutionConfig, host: ScriptHost,
     }
 }
 
-function sleep(ms: number, signal?: AbortSignal) {
+export function sleep(ms: number, signal?: AbortSignal) {
     return new Promise<void>((resolve, reject) => {
         if (signal?.aborted) {
             reject(new DOMException("Aborted", "AbortError"));
@@ -285,6 +310,7 @@ export async function runScript<T = unknown>(args: ScriptArgs, host: ScriptHost)
         taskId: args.taskId,
         signal,
         utils: {
+            beforeSubmit: args.beforeSubmit,
             http: createPluginHttp(config, host, requestOptions),
             request: createPluginRequest(config, host, requestOptions),
             stream: (options: ScriptStreamOptions, onEvent: (event: Record<string, unknown>) => void) => streamModelEvents(config, host, options, onEvent, { signal, onUpstream: args.onUpstream }),
@@ -299,7 +325,6 @@ export async function runScript<T = unknown>(args: ScriptArgs, host: ScriptHost)
                 const { lexer, walkTokens } = await import("marked");
                 const urls: string[] = [];
                 walkTokens(lexer(source), (token) => { if (token.type === "image") urls.push(token.href); });
-                if (args.script === useGoodAIImageScript.source) urls.push(...mediaDataUrlRanges(source).map((range) => range.value));
                 return urls;
             },
             markdownLinks: async (source: string) => {

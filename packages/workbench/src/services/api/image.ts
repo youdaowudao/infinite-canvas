@@ -5,7 +5,7 @@ import { callScriptsReady, callScriptSource } from "@workbench/stores/use-call-s
 import { models } from "./models/runtime";
 import type { ModelRequestOptions } from "./models/types";
 import { DEFAULT_IMAGE_WAIT_MS, modelTimingMs } from "@infinite-canvas/shared/model-execution";
-import type { AiTextMessage } from "@infinite-canvas/shared/model-execution";
+import type { AiTextMessage, ImageModelRequest } from "@infinite-canvas/shared/model-execution";
 import { buildImageReferencePromptText } from "@workbench/lib/image-reference-prompt";
 import { readGenerationCount } from "@workbench/lib/generation-options";
 import { useGoodAIImageEditScript } from "@workbench/constant/usegoodai";
@@ -17,14 +17,14 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
     return requestGeneration(config, buildImageReferencePromptText(prompt, references), options, references);
 }
 
-export async function requestGeneration(config: AiConfig, prompt: string, options?: ModelRequestOptions, references: ReferenceImage[] = []) {
+export async function prepareImageRequest(config: AiConfig, prompt: string, references: ReferenceImage[] = []): Promise<ImageModelRequest> {
     await Promise.all([callScriptsReady, channelWrites.flush()]);
     const model = config.model || config.imageModel;
     let requestConfig = resolveModelRequestConfig(config, model);
     const editScript = callScriptSource(requestConfig.scriptId) === "builtin" && callScriptSource("openai-image") === "builtin"
         ? useGoodAIImageEditScript(requestConfig, references.length > 0, network.kind === "browser") : undefined;
     if (editScript && requestConfig.scriptId !== editScript) requestConfig = resolveModelRequestConfig(config, model, editScript);
-    const result = await models.generateImages({
+    return {
         call: requestConfig,
         prompt: config.systemPrompt ? `${config.systemPrompt}\n\n${prompt}` : prompt,
         images: references.map((image) => ({ url: image.url || image.dataUrl, storageKey: image.storageKey })),
@@ -35,7 +35,11 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
             count: readGenerationCount(config.count || "1", 15),
             background: config.background,
         },
-    }, options);
+    };
+}
+
+export async function requestGeneration(config: AiConfig, prompt: string, options?: ModelRequestOptions, references: ReferenceImage[] = []) {
+    const result = await models.generateImages(await prepareImageRequest(config, prompt, references), options);
     return result.map((dataUrl) => ({ id: nanoid(), dataUrl }));
 }
 

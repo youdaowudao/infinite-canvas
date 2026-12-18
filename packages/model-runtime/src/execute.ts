@@ -3,12 +3,11 @@ import { ModelExecutionError, modelErrorMessages, type ModelErrorCode } from "@i
 import type { CallScript, ModelCapability } from "@infinite-canvas/shared/models";
 import type { ModelExecutionConfig } from "@infinite-canvas/shared/model-execution";
 import { builtinCallScripts } from "./call-scripts/builtin.js";
-import { normalizePluginImages, redactReferenceLinks, runScript, type ScriptArgs, type ScriptHost } from "./script.js";
+import { normalizePluginImages, redactReferenceLinks, runScript, sleep, type ScriptArgs, type ScriptHost } from "./script.js";
 import { audioPluginBlob, videoPluginResult, type VideoScriptResult } from "./media.js";
-import { useGoodAIImageScript } from "./call-scripts/usegoodai.js";
-import { completeImageContainer } from "./image-data.js";
+import { downloadImageTask, IMAGE_TASK_POLL_MS, imageRetryAfter, isUseGoodAIImageScript, verifiedImageBlob, type ImageQueryResult } from "./usegoodai-image-task.js";
 
-export type ModelAction = "image" | "audio" | "text" | "video" | "video-query";
+export type ModelAction = "image" | "image-query" | "audio" | "text" | "video" | "video-query";
 export type SavedCallScripts = { scripts: CallScript[]; removedBuiltinIds: string[]; pluginScripts: CallScript[] };
 export type ModelInputs = Pick<ScriptArgs, "images" | "videos" | "audios" | "messages">;
 export type ModelRun = Pick<ScriptArgs, "prompt" | "options" | "signal" | "onDelta" | "onUpstream"> & {
@@ -24,6 +23,7 @@ export type ModelRun = Pick<ScriptArgs, "prompt" | "options" | "signal" | "onDel
 };
 export type ModelResults = {
     image: string[];
+    "image-query": ImageQueryResult;
     audio: Blob;
     text: string;
     video: { id: string } | { result: VideoScriptResult };
@@ -87,32 +87,17 @@ export function assertCallScript(saved: SavedCallScripts, call: ModelRun["call"]
 /** 浏览器与本地服务共用的执行入口：校验调用方式、运行脚本、整理返回结果并映射错误码。 */
 export async function executeModel<A extends ModelAction>(run: ModelRun & { action: A }, host: ScriptHost): Promise<ModelResults[A]> {
     const { action, signal } = run;
+    if (action === "image-query") return await queryImageTask(run, host) as ModelResults[A];
     const capability = (action === "video-query" ? "video" : action) as ModelCapability;
     signal?.throwIfAborted();
     if (action !== "video-query") assertCallScript(run.scripts, run.call, capability);
     const inputs = await run.inputs?.(signal);
     signal?.throwIfAborted();
     const onDelta = run.onDelta && ((text: string) => { signal?.throwIfAborted(); run.onDelta!(text); });
-    // 仅此内置图片协议按真实字节纠正 MIME；沿用既有 toBlob/toDataUrl 脚本接口。
-    if (action === "image" && run.call.scriptId === useGoodAIImageScript.id && run.call.script === useGoodAIImageScript.source) {
-        const original = host;
-        host = { ...host, toBlob: async (source) => {
-            const blob = await original.toBlob(source);
-            signal?.throwIfAborted();
-            const { ImageType, decode } = await import("imagescript");
-            const bytes = new Uint8Array(await blob.arrayBuffer());
-            const type = ImageType.getType(bytes);
-            // 解码器容忍缺少结束标记；补充容器完整性，避免转存已经截断的原始字节。
-            if (type && ["png", "jpeg", "gif", "webp"].includes(type) && !completeImageContainer(bytes, type)) {
-                throw new ModelExecutionError("MODEL_RESULT_MISSING");
-            }
-            if (type && ["png", "jpeg", "webp", "gif"].includes(type)) {
-                // 校验完整编码，而非仅凭文件头把截断内容当成图片；不增加像素档位限制。
-                await decode(bytes, { maxPixels: Infinity });
-            }
-            signal?.throwIfAborted();
-            return blob.slice(0, blob.size, type ? `image/${type}` : "application/octet-stream");
-        } };
+    if (action === "image" && isUseGoodAIImageScript(run.call)) {
+        const prepared = { ...run, inputs: async () => inputs ?? {} };
+        const images = await waitForImageTasks(prepared, host);
+        return await Promise.all(images.map((blob) => host.toDataUrl(blob))) as ModelResults[A];
     }
     let result: unknown;
     try {
@@ -142,6 +127,93 @@ export async function executeModel<A extends ModelAction>(run: ModelRun & { acti
     }
     signal?.throwIfAborted();
     return await normalizeResult(action, result, run, host) as ModelResults[A];
+}
+
+export async function waitForImageTasks(run: Omit<ModelRun, "action">, host: ScriptHost) {
+    const observer = new AbortController();
+    const signal = run.signal ? AbortSignal.any([run.signal, observer.signal]) : observer.signal;
+    try {
+        return await Promise.all(Array.from({ length: Number(run.options?.count ?? 1) }, async () => {
+            const { id } = await submitImageTask({ ...run, signal }, host);
+            for (;;) {
+                signal.throwIfAborted();
+                const result = await queryImageTask({ ...run, signal, taskId: id, onUpstream: undefined }, host);
+                if (result.status === "completed") return result.blob;
+                await sleep(Math.max(IMAGE_TASK_POLL_MS, result.retryAfterMs ?? 0), signal);
+            }
+        }));
+    } finally { observer.abort(); }
+}
+
+export class ImageSubmissionRejected extends ModelExecutionError {}
+
+function imageResultUncertain(reason?: string) {
+    return new ModelExecutionError("MODEL_RESULT_UNCERTAIN", reason && `${modelErrorMessages.MODEL_RESULT_UNCERTAIN}\n${redactReferenceLinks(reason, "image-task")}`);
+}
+
+export async function submitImageTask(run: Omit<ModelRun, "action"> & { beforeSubmit?: () => Promise<void> }, host: ScriptHost) {
+    if (!isUseGoodAIImageScript(run.call)) throw new ModelExecutionError("MODEL_CONFIG_MISSING");
+    assertCallScript(run.scripts, run.call, "image");
+    const { signal } = run;
+    signal?.throwIfAborted();
+    const inputs = await run.inputs?.(signal);
+    let submitting = false;
+    let receipt: { id?: unknown };
+    try {
+        receipt = await runScript({
+            ...inputs, capability: "image", redactReferenceLinks: "image-task", script: run.call.script,
+            config: run.config, prompt: run.prompt, options: run.options, signal, onUpstream: run.onUpstream,
+            beforeSubmit: async () => {
+                await run.beforeSubmit?.();
+                submitting = true;
+            },
+        }, { ...host, toBlob: async (source) => verifiedImageBlob(await host.toBlob(source), signal) });
+    } catch (error) {
+        const response = axios.isAxiosError(error) ? error.response : undefined;
+        const status = response?.status ?? 0;
+        const rejected = status >= 400 && status < 500 || status === 503 && response?.data?.error?.type === "IMAGE_TASK_UNAVAILABLE";
+        if (submitting && !rejected && !isAbort(error)) {
+            throw imageResultUncertain(getModelErrorMessage(response?.data));
+        }
+        const mapped = toModelError(error, host.proxied);
+        if (rejected && mapped instanceof ModelExecutionError) {
+            const detail = mapped.detail && redactReferenceLinks(mapped.detail, "image-task");
+            throw new ImageSubmissionRejected(mapped.code, detail, mapped.retryAfterMs);
+        }
+        throw mapped;
+    }
+    if (typeof receipt?.id !== "string" || !receipt.id.trim()) throw new ModelExecutionError("MODEL_RESULT_UNCERTAIN");
+    return { id: receipt.id };
+}
+
+export async function queryImageTask(run: Omit<ModelRun, "action">, host: ScriptHost): Promise<ImageQueryResult> {
+    if (!isUseGoodAIImageScript(run.call) || !run.taskId) throw new ModelExecutionError("MODEL_CONFIG_MISSING");
+    const { signal } = run;
+    let state: { status: string; type?: string; message?: string; urls?: unknown[] };
+    try {
+        state = await runScript({
+            capability: "image", redactReferenceLinks: "image-task", script: run.call.script, config: run.config,
+            options: run.options, signal, taskId: run.taskId, onUpstream: run.onUpstream,
+        }, host);
+    } catch (error) {
+        signal?.throwIfAborted();
+        const response = axios.isAxiosError(error) ? error.response : undefined;
+        const status = response?.status ?? 0;
+        if (axios.isAxiosError(error) && (status < 400 || status === 429 || status >= 500)) {
+            return { status: "pending", retryAfterMs: imageRetryAfter(String(response?.headers?.["retry-after"] ?? "")) };
+        }
+        const mapped = toModelError(error, host.proxied);
+        const message = mapped instanceof ModelExecutionError ? redactReferenceLinks(mapped.message, "image-task") : undefined;
+        throw new ModelExecutionError("MODEL_TASK_PAUSED", message && `原任务已受理：${message}`);
+    }
+    signal?.throwIfAborted();
+    const message = typeof state.message === "string" ? redactReferenceLinks(state.message, "image-task") : undefined;
+    if (state.status === "unknown" || state.status === "failed" && ["result_unknown", "image_result_unavailable"].includes(state.type ?? "")) {
+        throw imageResultUncertain(message);
+    }
+    if (state.status === "failed") throw new ModelExecutionError("MODEL_TASK_FAILED", message || "图片生成失败。");
+    if (state.status === "completed") return downloadImageTask(state.urls ?? [], host, run.options?.timeoutMs, signal);
+    return { status: "pending" };
 }
 
 async function normalizeResult(action: ModelAction, result: unknown, run: ModelRun, host: ScriptHost): Promise<ModelResults[ModelAction]> {

@@ -5,10 +5,10 @@ import { isTemporaryVideoQueryError, ModelExecutionError, type LocalModelRequest
 import type { ModelCallUpstream } from "@infinite-canvas/shared/model-calls";
 import type { FsStorage } from "../storage/fs-storage.js";
 import { logger } from "../utils/logger.js";
-import { toModelError } from "@infinite-canvas/model-runtime/execute";
-import { executeModel, type RemoteVideo } from "./execute.js";
+import { ImageSubmissionRejected, toModelError } from "@infinite-canvas/model-runtime/execute";
+import { executeModel, type RemoteModel } from "./execute.js";
 
-type TaskRecord = { snapshot: ModelTask; fingerprint: string; remote?: RemoteVideo };
+type TaskRecord = { snapshot: ModelTask; fingerprint: string; remote?: RemoteModel; imageSubmitting?: true };
 type Worker = { controller: AbortController; started: Promise<void>; done: Promise<void> };
 
 /** 页面展示用的错误码与模型服务说明。 */
@@ -41,7 +41,10 @@ export class ModelTasks {
             }
             if (record.snapshot.status !== "running") continue;
             if (record.remote) this.launch(record);
-            else await this.storage.save("task", row.key, { ...record, snapshot: { ...record.snapshot, status: "interrupted", code: "MODEL_TASK_INTERRUPTED", updatedAt: Date.now(), revision: randomUUID() } }, "models");
+            else {
+                const outcome = record.imageSubmitting ? { status: "failed", code: "MODEL_RESULT_UNCERTAIN" } : { status: "interrupted", code: "MODEL_TASK_INTERRUPTED" };
+                await this.storage.save("task", row.key, { ...record, snapshot: { ...record.snapshot, ...outcome, updatedAt: Date.now(), revision: randomUUID() } }, "models");
+            }
         }
     }
 
@@ -99,7 +102,15 @@ export class ModelTasks {
             try {
                 await started;
                 if (request) {
-                    const result = await executeModel(this.storage, request, signal, onText, { taskId, onUpstream: (entry) => upstream.push(entry) });
+                    const result = await executeModel(this.storage, request, signal, onText, {
+                        taskId, onUpstream: (entry) => upstream.push(entry),
+                        beforeImageSubmit: async () => {
+                            signal.throwIfAborted();
+                            record.imageSubmitting = true;
+                            try { await save({}); }
+                            catch (error) { delete record.imageSubmitting; throw error; }
+                        },
+                    });
                     await pendingWrite;
                     if (typeof result === "object" && "upstreamId" in result) {
                         record.remote = result;
@@ -115,11 +126,13 @@ export class ModelTasks {
                     signal.throwIfAborted();
                     let delayMs = modelTimingMs(remote.pollIntervalMs, DEFAULT_VIDEO_POLL_MS);
                     try {
-                        const result = await executeModel(this.storage, { action: "video-query", call: remote.call }, signal, onText, { taskId, remote });
-                        if (typeof result === "object" && "collection" in result) {
+                        const action = record.snapshot.action === "image" ? "image-query" : "video-query";
+                        const result = await executeModel(this.storage, { action, call: remote.call }, signal, onText, { taskId, remote });
+                        if (typeof result === "object" && ("collection" in result || Array.isArray(result) && result.length)) {
                             await save({ status: "completed", result });
                             return;
                         }
+                        if (typeof result === "object" && "pending" in result) delayMs = Math.max(delayMs, result.retryAfterMs ?? 0);
                     } catch (error) {
                         signal.throwIfAborted();
                         if (!isTemporaryVideoQueryError(error)) throw error;
@@ -129,13 +142,18 @@ export class ModelTasks {
                 }
             } catch (error) {
                 await pendingWrite.catch(() => {});
-                if (signal.aborted) {
+                const image = record.snapshot.action === "image";
+                if (signal.aborted && !(error instanceof ImageSubmissionRejected)) {
                     if (this.closing && record.remote) return;
-                    await save(this.closing ? { status: "interrupted", code: "MODEL_TASK_INTERRUPTED" } : { status: "cancelled", code: "MODEL_TASK_CANCELLED" });
+                    if (image && record.remote) await save({ status: "paused", code: "MODEL_TASK_PAUSED" });
+                    else if (record.imageSubmitting) await save({ status: "failed", code: "MODEL_RESULT_UNCERTAIN", upstream });
+                    else await save(this.closing ? { status: "interrupted", code: "MODEL_TASK_INTERRUPTED" } : { status: "cancelled", code: "MODEL_TASK_CANCELLED" });
                 } else {
                     const { code, message } = modelErrorInfo(error);
                     const pauseCode = code === "MODEL_VIDEO_CONNECTION_CHANGED" || code === "MODEL_LOCAL_VIDEO_CONNECTION_UNVERIFIED" ? code : "MODEL_TASK_PAUSED";
-                    await save(record.remote && code !== "MODEL_TASK_FAILED" ? { status: "paused", code: pauseCode, message: undefined } : { status: "failed", code, message, ...(request && { upstream }) });
+                    await save(record.remote && code !== "MODEL_TASK_FAILED" && code !== "MODEL_RESULT_UNCERTAIN"
+                        ? { status: "paused", code: pauseCode, message: image ? message : undefined }
+                        : { status: "failed", code, message, ...(request && { upstream }) });
                 }
             }
         };
