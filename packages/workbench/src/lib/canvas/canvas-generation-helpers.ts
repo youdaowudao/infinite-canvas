@@ -94,6 +94,20 @@ export function resetWebVideoSubmission(node: CanvasNodeData): CanvasNodeData {
     return { ...node, metadata };
 }
 
+const missingGenerationSource = "生成来源节点已移除，恢复后可查询原任务。";
+
+export function readImageEditSource(node: ReadonlyCanvasNode, mode: "render" | "execute", scope?: ScopeBinding) {
+    const resource = readNodeResource(node, mode, scope);
+    return resource?.kind === "image" && (resource.storageKey || resource.url) ? resource : null;
+}
+
+export function assertImageEditTaskSource(nodes: readonly CanvasNodeData[], { nodeId, nodeType, sourceId, slotId }: Pick<CanvasWebImageTask, "nodeId" | "nodeType" | "sourceId" | "slotId">) {
+    if (nodeType !== CanvasNodeType.Image || slotId !== undefined || nodeId === sourceId) return;
+    const source = nodes.find((node) => node.id === sourceId);
+    const resource = source && readImageEditSource(source, "render");
+    if (!resource || resource.signal.aborted) throw new ModelExecutionError("MODEL_TASK_CONFLICT", missingGenerationSource);
+}
+
 export function settleMissingSourceTasks(nodes: CanvasNodeData[], targetId?: string, isObserving?: (binding: CanvasWebImageTask) => boolean) {
     const ids = new Set(nodes.map((node) => node.id));
     return nodes.map<CanvasNodeData>((node) => {
@@ -103,7 +117,7 @@ export function settleMissingSourceTasks(nodes: CanvasNodeData[], targetId?: str
         const videoMissing = !!meta.webVideoTask && !ids.has(meta.webVideoTask.sourceId);
         const imageMissing = meta.webImageTasks?.filter(({ sourceId }) => !ids.has(sourceId)) ?? [];
         if (!missing.length && !videoMissing && !imageMissing.length) return node;
-        const errorDetails = "生成来源节点已移除，恢复后可查询原任务。";
+        const errorDetails = missingGenerationSource;
         const stillObserved = meta.tasks?.some(({ sourceId }) => ids.has(sourceId)) ||
             meta.webImageTasks?.some((binding) => !binding.paused && ids.has(binding.sourceId) && (!isObserving || isObserving(binding)));
         const slots = new Set([...missing, ...imageMissing].map(({ slotId }) => slotId));

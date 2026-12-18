@@ -3,7 +3,7 @@ import { assertModelTaskTarget, ModelExecutionError, modelAssetUrl, type ModelTa
 import { CanvasNodeType, isCanvasTaskBinding, type CanvasNodeData, type CanvasNodeMetadata, type CanvasTaskBinding } from "@infinite-canvas/shared/canvas/schema/canvas";
 import { imageMetadata, audioMetadata, videoMetadata } from "@workbench/lib/canvas/canvas-node-factory";
 import { invalidatedCanvasTask, sameCanvasTaskBinding, updateRecoveredCanvasTask, wasCanvasTaskSlotRemoved, type RemovedCanvasTaskSlot } from "@workbench/lib/canvas/node-generation-state";
-import { settleMissingSourceTasks } from "@workbench/lib/canvas/canvas-generation-helpers";
+import { assertImageEditTaskSource, settleMissingSourceTasks } from "@workbench/lib/canvas/canvas-generation-helpers";
 import { uploadMediaFile } from "@workbench/services/file-storage";
 import { models } from "@workbench/services/api/models/runtime";
 import type { ModelRequestOptions } from "@workbench/services/api/models/types";
@@ -163,8 +163,10 @@ export function useCanvasTasks(session: CanvasSession, cancel: (signal: AbortSig
         assertOwned(item, signal);
         assertModelTaskTarget(snapshot, item.binding.taskId, targetOf(item.binding));
         let result: CanvasNodeMetadata;
-        try { result = await resultMetadata(session, snapshot, signal); }
-        catch (error) { return publishFailure(item, signal, error, true); }
+        try {
+            result = await resultMetadata(session, snapshot, signal);
+            if (snapshot.action === "image") assertImageEditTaskSource(session.getSnapshot().nodes, { ...item.binding, nodeType: item.nodeType });
+        } catch (error) { return publishFailure(item, signal, error, true); }
         publish(item, signal, { ...result, status: "success", errorDetails: undefined, ...(snapshot.action === "image" && { imageResultUncertain: undefined }) }, false, snapshot.action);
         return true;
     }

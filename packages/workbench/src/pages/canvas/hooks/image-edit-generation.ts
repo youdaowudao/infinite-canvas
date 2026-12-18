@@ -9,16 +9,16 @@ import { CanvasNodeType, type CanvasNodeData } from "@infinite-canvas/shared/can
 import { NODE_DEFAULT_SIZE } from "@infinite-canvas/shared/canvas/schema/node-specs";
 import type { CanvasGenerationHistory, CanvasSession } from "@workbench/lib/canvas/canvas-session";
 import { prepareImage } from "@workbench/lib/canvas/canvas-session-media";
-import { buildAngleLabel, buildAnglePrompt, buildGenerationConfig, isGenerationCanceled } from "@workbench/lib/canvas/canvas-generation-helpers";
+import { buildAngleLabel, buildAnglePrompt, buildGenerationConfig, isGenerationCanceled, readImageEditSource } from "@workbench/lib/canvas/canvas-generation-helpers";
 import { buildImageGenerationMetadata, imageMetadata } from "@workbench/lib/canvas/canvas-node-factory";
 import { fitNodeSize } from "@workbench/lib/canvas/canvas-node-size";
-import { readNodeResource } from "@workbench/lib/canvas/node-registry";
 import { executeCommand } from "@workbench/lib/plugins/commands";
 import { pluginRegistry } from "@workbench/lib/plugins/registry";
 import { imageReferenceLabel } from "@workbench/lib/image-reference-prompt";
 import { requestEdit } from "@workbench/services/api/image";
 import { useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
 import type { useCanvasTasks } from "../use-canvas-tasks";
+import type { ReferenceImage } from "@workbench/types/image";
 
 type PreparedImage = Awaited<ReturnType<typeof prepareImage>>;
 export type ApplyCanvasImageResult = (target: { nodeId: string; signal: AbortSignal; taskId?: string; storageKey?: string; generationHistory?: CanvasGenerationHistory }, url: string | Blob, update: (nodes: CanvasNodeData[], image: PreparedImage) => CanvasNodeData[], onAccepted: () => void) => Promise<boolean>;
@@ -30,6 +30,7 @@ type ImageEditGeneration = {
     finishGenerationRequest: (targetNodeId: string, controller: AbortController) => boolean;
     task: Pick<ReturnType<typeof useCanvasTasks>, "options">;
     applyImageResult: ApplyCanvasImageResult;
+    generateWebImage: (node: CanvasNodeData, sourceId: string, slotId: undefined, config: AiConfig, prompt: string, references: ReferenceImage[], signal: AbortSignal, onAccepted: () => void) => Promise<boolean | undefined>;
     setRunningNodeId: Dispatch<SetStateAction<string | null>>;
 };
 
@@ -43,8 +44,8 @@ export function createImageEditCommands(generation: ImageEditGeneration) {
         if (session.signal.aborted || context.canvas?.projectId !== session.projectId) throw new PluginError("PLUGIN_PROJECT_CHANGED");
         const node = context.canvas.getNodes().find((item) => item.id === nodeId);
         if (!node) throw new PluginError("PLUGIN_NOT_FOUND");
-        const resource = readNodeResource(node, "execute", context.scope);
-        if (resource?.kind !== "image" || !(resource.storageKey || resource.url)) throw new PluginError("PLUGIN_NOT_FOUND");
+        const resource = readImageEditSource(node, "execute", context.scope);
+        if (!resource) throw new PluginError("PLUGIN_NOT_FOUND");
         resource.signal.throwIfAborted();
         return { node, resource };
     };
@@ -121,6 +122,10 @@ export function createImageEditCommands(generation: ImageEditGeneration) {
             signal.throwIfAborted();
             await executeCommand(nodeOpenPanel, { nodeId: childId }, { scope: context.scope, signal, session });
             if (config) {
+                const child = session.getSnapshot().nodes.find((item) => item.id === childId);
+                if (!child) throw new PluginError("PLUGIN_NOT_FOUND");
+                const asynchronous = await generation.generateWebImage(child, node.id, undefined, config, prompt, references, signal, () => { resultAccepted = true; });
+                if (asynchronous !== undefined) return context.canvas!.getSnapshot();
                 const options = generation.task.options(childId, node.id, signal);
                 const image = (await requestEdit(config, prompt, references, options))[0];
                 signal.throwIfAborted();
@@ -138,7 +143,7 @@ export function createImageEditCommands(generation: ImageEditGeneration) {
             canceled = signal.aborted || isGenerationCanceled(error);
             if (generate && created && !resultAccepted && !canceled && !session.signal.aborted) {
                 const errorDetails = error instanceof ModelExecutionError ? error.message : getPluginErrorMessage(error);
-                session.updateDocument((document) => ({ ...document, nodes: document.nodes.map((item) => item.id === childId ? { ...item, metadata: { ...item.metadata, status: "error", errorDetails } } : item) }), { source: { kind: "system", id: "generation" }, history: false });
+                session.updateDocument((document) => ({ ...document, nodes: document.nodes.map((item) => item.id === childId ? { ...item, metadata: { ...item.metadata, status: "error", errorDetails, ...(error instanceof ModelExecutionError && error.code === "MODEL_RESULT_UNCERTAIN" && { imageResultUncertain: true }) } } : item) }), { source: { kind: "system", id: "generation" }, history: false, generationOwner: signal });
             }
             throw error;
         } finally {
@@ -151,7 +156,7 @@ export function createImageEditCommands(generation: ImageEditGeneration) {
                 generation.setRunningNodeId((value) => value === childId ? null : value);
                 if (canceled && !targetLost && !session.signal.aborted) {
                     const pending = session.getSnapshot().nodes.find((item) => item.id === childId);
-                    if (pending?.type === CanvasNodeType.Image && pending.metadata?.status === "loading" && !pending.metadata.tasks?.length) session.updateDocument((document) => ({ ...document, nodes: document.nodes.map((item) => item.id === childId ? { ...item, metadata: { ...item.metadata, status: "idle", errorDetails: undefined } } : item) }), { source: { kind: "system", id: "generation" }, history: false });
+                    if (pending?.type === CanvasNodeType.Image && pending.metadata?.status === "loading" && !pending.metadata.tasks?.length && !pending.metadata.webImageTasks?.length && !pending.metadata.imageSubmissionId) session.updateDocument((document) => ({ ...document, nodes: document.nodes.map((item) => item.id === childId ? { ...item, metadata: { ...item.metadata, status: "idle", errorDetails: undefined } } : item) }), { source: { kind: "system", id: "generation" }, history: false });
                 }
             }
         }

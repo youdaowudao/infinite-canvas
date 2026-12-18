@@ -33,7 +33,7 @@ import { useAssetStore } from "@workbench/stores/use-asset-store";
 import { getDataUrlByteSize } from "@workbench/lib/image-utils";
 import { fitNodeSize } from "@workbench/lib/canvas/canvas-node-size";
 import { audioMetadata, buildAudioGenerationMetadata, buildImageGenerationMetadata, createCanvasNode, imageMetadata, videoMetadata } from "@workbench/lib/canvas/canvas-node-factory";
-import { buildGenerationConfig, generationReferences, getGenerationCount, hasResumableVideoTask, isGenerationCanceled, resetInterruptedGeneration, resetWebVideoSubmission, resolveMetadataReferences, settleMissingSourceTasks, sourceNodeReferenceImages } from "@workbench/lib/canvas/canvas-generation-helpers";
+import { assertImageEditTaskSource, buildGenerationConfig, generationReferences, getGenerationCount, hasResumableVideoTask, isGenerationCanceled, readImageEditSource, resetInterruptedGeneration, resetWebVideoSubmission, resolveMetadataReferences, settleMissingSourceTasks, sourceNodeReferenceImages } from "@workbench/lib/canvas/canvas-generation-helpers";
 import { buildNodeGenerationContext, buildNodeResponseMessages } from "@workbench/components/canvas/canvas-node-generation";
 import type { CanvasNodeGenerationMode } from "@workbench/components/canvas/canvas-node-prompt-panel";
 import type { ReferenceImage } from "@workbench/types/image";
@@ -413,6 +413,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             apply: (source, storageKey) => applyImageResult({ nodeId, signal, storageKey, generationHistory: session.generationForImageTask(target) }, source, (nodes, image) => nodes.map((node) => {
                 if (node.id !== nodeId || node.type !== nodeType || slotId && !node.metadata?.images?.some((slot) => slot.id === slotId) ||
                     node.metadata?.webImageTasks?.some((task) => task.slotId === slotId && task.runId !== runId)) return node;
+                assertImageEditTaskSource(nodes, target);
                 const metadata = node.metadata ?? {};
                 const media = imageMetadata(image);
                 const images = metadata.images?.map((slot) => slot.id === slotId ? {
@@ -420,8 +421,8 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                     imageSubmissionId: undefined, imageResultUncertain: undefined, errorDetails: undefined,
                 } : slot);
                 const primary = !slotId || !metadata.primaryImageId || metadata.primaryImageId === slotId;
-                const defaults = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
-                const size = primary && nodeType === CanvasNodeType.Image && !metadata.freeResize ? fitNodeSize(image.width, image.height, defaults.width, defaults.height) : node;
+                const bounds = slotId === undefined ? node : NODE_DEFAULT_SIZE[CanvasNodeType.Image];
+                const size = primary && nodeType === CanvasNodeType.Image && !metadata.freeResize ? fitNodeSize(image.width, image.height, bounds.width, bounds.height) : node;
                 return { ...node, width: size.width, height: size.height,
                     position: { x: node.position.x + (node.width - size.width) / 2, y: node.position.y + (node.height - size.height) / 2 },
                     metadata: { ...metadata, ...(primary ? media : {}), images, model,
@@ -1072,11 +1073,27 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             }
             const generationType = savedImageMetadata?.generationType;
             const useReferenceImages = generationType ? generationType === "edit" : Boolean(context?.referenceImages.length);
-            const sourceResource = useReferenceImages && !hasSavedImageMetadata ? readNodeResource(node, "execute", commandContext.scope) : null;
+            let origin = node;
+            let sourceResource = useReferenceImages && !hasSavedImageMetadata ? readNodeResource(node, "execute", commandContext.scope) : null;
+            if (generationType === "edit" && targetSlot === undefined) {
+                const reference = savedImageMetadata?.references?.[0];
+                // 编辑引用只保存资源地址；从已有入边找首张原图，不能降级成子节点自身或遮罩。
+                for (const edge of connectionsRef.current) {
+                    if (edge.toNodeId !== node.id || reference?.kind !== "image") continue;
+                    const candidate = nodesRef.current.find((item) => item.id === edge.fromNodeId);
+                    const resource = candidate && readImageEditSource(candidate, "render", commandContext.scope);
+                    if (!candidate || !resource || resource.signal.aborted ||
+                        !("storageKey" in reference ? resource.storageKey === reference.storageKey : resource.url === reference.url)) continue;
+                    origin = candidate;
+                    sourceResource = resource;
+                    break;
+                }
+                if (origin.id === node.id) throw new ModelExecutionError("MODEL_TASK_CONFLICT", "生成来源节点已移除，恢复后可查询原任务。");
+            }
             setRunningNodeId(node.id);
             const webVideoSubmissionId = node.type === CanvasNodeType.Video && !models.tasks ? crypto.randomUUID() : undefined;
-            const controller = startGenerationRequest(node.id, node.id, node.id, new AbortController(), AbortSignal.any([commandContext.signal, ...(context ? [context.signal] : []), ...(sourceResource ? [sourceResource.signal] : [])]));
-            generationRequestsRef.current.get(node.id)!.mediaTarget = { revision: session.getSnapshot().revision, type: node.type, originType: node.type, slotId: targetSlot };
+            const controller = startGenerationRequest(node.id, origin.id, node.id, new AbortController(), AbortSignal.any([commandContext.signal, ...(context ? [context.signal] : []), ...(sourceResource ? [sourceResource.signal] : [])]));
+            generationRequestsRef.current.get(node.id)!.mediaTarget = { revision: session.getSnapshot().revision, type: node.type, originType: origin.type, slotId: targetSlot };
 
             let resultAccepted = false;
             try {
@@ -1132,13 +1149,14 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                     return;
                 }
 
-                const asynchronous = await generateWebImage(node, node.id, targetSlot, generationConfig, prompt, retryImages, controller.signal, () => { resultAccepted = true; });
+                const asynchronous = await generateWebImage(node, origin.id, targetSlot, generationConfig, prompt, retryImages, controller.signal, () => { resultAccepted = true; });
                 if (asynchronous !== undefined) return;
-                const options = task.options(node.id, node.id, controller.signal, targetSlot);
+                const options = task.options(node.id, origin.id, controller.signal, targetSlot);
                 const image = useReferenceImages
                     ? await requestEdit(generationConfig, prompt, retryImages, options).then((items) => items[0])
                     : await requestGeneration(generationConfig, prompt, options).then((items) => items[0]);
                 const applied = await applyImageResult({ nodeId: node.id, signal: controller.signal, taskId: options.taskId }, image.dataUrl, (prev, uploadedImage) => {
+                    if (options.taskId) assertImageEditTaskSource(prev, { nodeId: node.id, nodeType: node.type, sourceId: origin.id, slotId: targetSlot });
                     const imageConfig = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
                     const retryImage: CanvasNodeImage = {
                         id: targetSlot ?? nanoid(),
@@ -1329,7 +1347,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             ...value, enabled: (input, context) => context.canvas?.projectId === session.projectId && !session.signal.aborted && session.getSnapshot().nodes.some((node) => node.id === input.nodeId) && (value.enabled?.(input, context) ?? true),
         } }));
         disposers.push(bindHostActions(session, {
-            ...createImageEditCommands({ session, getConfig: () => handlers.current.effectiveConfig, startGenerationRequest, finishGenerationRequest, task, applyImageResult, setRunningNodeId }),
+            ...createImageEditCommands({ session, getConfig: () => handlers.current.effectiveConfig, startGenerationRequest, finishGenerationRequest, task, applyImageResult, generateWebImage, setRunningNodeId }),
             nodeCreateImageFromText: ({ nodeId }, context) => handlers.current.generateImageFromTextNode(getNode(nodeId, context), context),
             nodeSaveAsset: ({ nodeId }, context) => handlers.current.saveNodeAsset(getNode(nodeId, context), context),
             nodeSelectReferences: ({ nodeId }, context) => {
