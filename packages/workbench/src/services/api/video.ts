@@ -6,7 +6,7 @@ import type { VideoModelRequest } from "@infinite-canvas/shared/model-execution"
 
 import { normalizeVideoSeconds, computeVideoSize, inferVideoRatio, parsePixelSize, parseAspectRatio, parseVideoResolution, isVideoResolution } from "@workbench/lib/media-size";
 import { readMediaBlob, uploadMediaFile, type UploadedFile } from "@workbench/services/file-storage";
-import { boolConfig, channelWrites, encodeGroupModel, findGroupModel, resolveModelRequestConfig, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
+import { boolConfig, channelWrites, encodeGroupModel, findGroupModel, modelCapabilityOf, resolveModelRequestConfig, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
 import { callScriptsReady, callScriptSource } from "@workbench/stores/use-call-script-store";
 import { models } from "./models/runtime";
 import { network } from "@workbench/services/network/runtime";
@@ -67,6 +67,8 @@ export type PreparedVideoGeneration = Awaited<ReturnType<typeof prepareVideoGene
 export async function prepareVideoGeneration(config: AiConfig, prompt: string, references: ReferenceImage[] = [], options?: VideoMediaOptions) {
     await Promise.all([callScriptsReady, channelWrites.flush()]);
     const model = config.model || config.videoModel;
+    const capability = modelCapabilityOf(config, model);
+    if (capability && capability !== "video") throw new ModelExecutionError("MODEL_CONFIG_MISSING");
     let requestConfig = resolveModelRequestConfig(config, model);
     const initial = requestConfig;
     const assertCurrent = (): void => {

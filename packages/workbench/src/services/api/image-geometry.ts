@@ -48,7 +48,8 @@ function resolveRequestSize(size: string) {
 }
 
 /** 解析原有图片尺寸设置；本站 Web 编辑沿用明确的档位和比例，不补固定像素。 */
-export function imageRequestGeometry(sizeValue: string, sizeIntent: ImageSizeIntent | null | undefined, useGoodAIEdit = false) {
+export function imageRequestGeometry(sizeValue: string, sizeIntent: ImageSizeIntent | null | undefined, useGoodAIEdit = false, fixedImagePixelRatio?: string) {
+    if (fixedImagePixelRatio) return { size: resolveRequestSize(sizeValue), ratio: fixedImagePixelRatio, resolution: undefined };
     const dimensions = parseImageDimensions(sizeValue);
     const intent = readImageSizeIntent(sizeValue, sizeIntent);
     const ratio = intent && intent.ratio !== "auto" ? intent.ratio : dimensions

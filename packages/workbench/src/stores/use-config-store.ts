@@ -11,10 +11,10 @@ import { channels } from "@workbench/services/channels/runtime";
 import { network } from "@workbench/services/network/runtime";
 import { isUseGoodAIManagedId, isUseGoodAIModelUrl, USEGOODAI_API_URL, USEGOODAI_DEFAULT_IMAGE_MODEL } from "@workbench/constant/usegoodai";
 import type { UseGoodAIAccount } from "@workbench/services/channels/usegoodai-storage";
-import { defaultCallScriptId, normalizeUseGoodAIModel } from "@workbench/lib/model-utils";
+import { defaultCallScriptId, isNanoBananaModel, normalizeUseGoodAIModel, normalizeUseGoodAINanoModel, useGoodAIScriptIssue } from "@workbench/lib/model-utils";
 import { defaultGenerationOptions, normalizeGenerationOptions, type GenerationOptions } from "@workbench/lib/generation-options";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
-import { callScriptsReady, callScriptsLoaded, listCallScripts, useCallScriptStore } from "./use-call-script-store";
+import { callScriptsReady, callScriptsLoaded, callScriptSource, listCallScripts, useCallScriptStore } from "./use-call-script-store";
 import type { ModelChannel, ModelGroup, ChannelModel } from "@infinite-canvas/shared/channels";
 import type { CallScript, ModelCapability } from "@infinite-canvas/shared/models";
 import type { AgentModelSettings, ModelCall, ReasoningEffort } from "@infinite-canvas/shared/model-execution";
@@ -108,6 +108,8 @@ type ConfigStore = {
     textModelPreferenceRevision?: string;
     activeTextPreferenceRevision?: string;
     catalogOnlyChannelIds?: string[];
+    blockAutomaticImage?: boolean;
+    startupImageFallback?: string;
     isConfigOpen: boolean;
     configSelection: { tab: string; channelId?: string; groupId?: string };
     configModel: string | null;
@@ -150,12 +152,31 @@ export function resolveModelForCapability(config: AiConfig, currentModel: string
     const defaultModel = capability === "image" ? config.imageModel : capability === "video" ? config.videoModel : capability === "audio" ? config.audioModel : config.textModel;
     for (const model of [currentModel, defaultModel]) {
         if (!model) continue;
-        const configuredCapability = modelCapabilityOf(config, model);
+        const target = findGroupModel(config, model);
+        if (unavailableNanoModel(model, target, capability)) return sameGroupModel(config, target, capability);
+        const configuredCapability = target?.model?.capability;
         // Keep unavailable selections visible so the readiness check blocks the
         // request. Only a known capability switch may choose another model.
         if (!configuredCapability || configuredCapability === capability) return model;
     }
     return "";
+}
+
+function unavailableNanoModel(value: string, target: ReturnType<typeof findGroupModel>, capability: ModelCapability): target is NonNullable<ReturnType<typeof findGroupModel>> {
+    return Boolean(target && target.model?.capability !== capability &&
+        isNanoBananaModel(modelOptionName(value)) && isUseGoodAIModelUrl(target.channel.baseUrl));
+}
+
+export function isUsableModel(config: AiConfig, value: string, capability: ModelCapability) {
+    const scripts = listCallScripts();
+    const model = findGroupModel(config, value)?.model;
+    if (model?.capability !== capability || getModelConfigIssue(config, value, scripts)) return false;
+    const scriptId = model.scriptId ?? defaultCallScriptId(model.name, capability);
+    return network?.kind !== "browser" || !useGoodAIScriptIssue(model.name, scripts.find(({ id }) => id === scriptId), callScriptSource(scriptId) === "builtin");
+}
+
+function sameGroupModel(config: AiConfig, { group }: NonNullable<ReturnType<typeof findGroupModel>>, capability: ModelCapability) {
+    return group.models.map(({ name }) => encodeGroupModel(group.id, name)).find((value) => isUsableModel(config, value, capability)) ?? "";
 }
 
 export function selectableModelsByCapability(config: AiConfig, capability?: ModelCapability) {
@@ -200,6 +221,7 @@ const persistConfig = persist<ConfigStore, [], [], PersistedConfig>(
         shouldPromptContinue: false,
         updateConfig: (key, value) => set((state) => ({
             config: { ...state.config, [key]: value },
+            ...(key === "imageModel" ? { startupImageFallback: undefined } : {}),
             ...(key === "textModel" && typeof value === "string" ? {
                 textModelPreference: value, textModelPreferenceRevision: state.activeTextPreferenceRevision,
             } : {}),
@@ -215,6 +237,7 @@ const persistConfig = persist<ConfigStore, [], [], PersistedConfig>(
         version: 3,
         partialize: (state) => ({ legacyTextPreferenceMigrated: state.legacyTextPreferenceMigrated, textModelPreferenceRevision: state.textModelPreferenceRevision, config: {
             ...state.config, channels: [], models: [], apiKey: "", baseUrl: "",
+            imageModel: state.config.imageModel === state.startupImageFallback ? "" : state.config.imageModel,
             textModel: network?.kind === "browser" ? state.textModelPreference : state.config.textModel,
         } }),
         merge: (persisted, current) => {
@@ -253,8 +276,17 @@ export function createModelGroup({ id = nanoid(), name = "新分组", apiKey = "
     return { id, name, apiKey, hasApiKey, models: normalizeChannelModels(models) };
 }
 
+function normalizeLocalNanoChannel(channel: ModelChannel, scripts: CallScript[] | null): ModelChannel {
+    if (!scripts || !isUseGoodAIModelUrl(channel.baseUrl)) return channel;
+    const groups = channel.groups.map((group) => {
+        const models = group.models.map((model) => normalizeUseGoodAINanoModel(model, scripts));
+        return models.some((model, index) => model !== group.models[index]) ? { ...group, models } : group;
+    });
+    return groups.some((group, index) => group !== channel.groups[index]) ? { ...channel, groups } : channel;
+}
+
 export function createModelChannel({ id = nanoid(), name = "新渠道", baseUrl = "", groups = [] }: Partial<ModelChannel> = {}, customScripts: CallScript[] | null = callScriptsLoaded ? [...useCallScriptStore.getState().scripts, ...useCallScriptStore.getState().pluginScripts] : null): ModelChannel {
-    if (network?.kind !== "browser") return { id, name, baseUrl, groups: groups.map(createModelGroup) };
+    if (network?.kind !== "browser") return normalizeLocalNanoChannel({ id, name, baseUrl, groups: groups.map(createModelGroup) }, customScripts);
     const keepKeys = isUseGoodAIModelUrl(baseUrl);
     return {
         id,
@@ -357,31 +389,37 @@ export const channelWrites = createSettingsWriter(async (value: ModelChannel[]) 
     try {
         const saved = await channels.save(value);
         if (useConfigStore.getState().config.channels === value) {
-            useConfigStore.setState((state) => ({ config: withChannels(state.config, saved) }));
+            useConfigStore.setState((state) => channelConfigUpdate(state, saved));
         }
     } catch (error) {
         throw error instanceof StorageError ? error : new StorageError("STORAGE_UNAVAILABLE");
     }
 });
 
-export async function loadChannelConfig() {
-    const [saved, scriptsReady] = await Promise.all([channels.load(), network.kind === "browser" ? callScriptsReady.then(() => true, () => false) : true]);
-    const initial = network.kind === "browser"
-        ? (saved ?? []).filter((channel) => !isUseGoodAIManagedId(channel.id)).map((channel) => createModelChannel(channel, scriptsReady ? undefined : null))
-        : (saved ?? defaultConfig.channels).map((channel) => createModelChannel(channel));
-    if (saved === null) await channels.save(initial);
+export async function loadChannelConfig(blockAutomaticImage = false) {
+    const saved = await channels.load();
+    const browser = network.kind === "browser";
+    const source = saved ?? (browser ? [] : defaultConfig.channels);
+    const scripts = browser || source.some(({ baseUrl }) => isUseGoodAIModelUrl(baseUrl))
+        ? await callScriptsReady.then(() => callScriptsLoaded ? [...useCallScriptStore.getState().scripts, ...useCallScriptStore.getState().pluginScripts] : null, () => null)
+        : null;
+    const normalized = browser ? source.filter((channel) => !isUseGoodAIManagedId(channel.id)) : source.map((channel) => normalizeLocalNanoChannel(channel, scripts));
+    const initial = normalized.map((channel) => createModelChannel(channel, browser ? scripts : null));
+    if (saved === null || !browser && normalized.some((channel, index) => channel !== source[index])) await channels.save(initial);
     const state = useConfigStore.getState();
-    if (network.kind === "browser" && !state.legacyTextPreferenceMigrated) {
+    const config = withChannels(state.config, initial, [], blockAutomaticImage);
+    const startupImageFallback = browser && !state.config.imageModel ? config.imageModel || undefined : undefined;
+    if (browser && !state.legacyTextPreferenceMigrated) {
         // v1.0.1 的受管连接只有画图用途，断开后也可能残留旧偏好；新文本连接使用独立记录及选择修订号。
         const groupId = decodeGroupModel(state.textModelPreference)?.groupId;
         const clearText = state.textModelPreferenceRevision === undefined && groupId && isUseGoodAIManagedId(groupId);
-        const config = withChannels(clearText ? { ...state.config, textModel: "" } : state.config, initial);
+        if (clearText) config.textModel = "";
         try {
-            useConfigStore.setState({ config, legacyTextPreferenceMigrated: true, ...(clearText ? { textModelPreference: "" } : {}) });
+            useConfigStore.setState({ config, blockAutomaticImage, startupImageFallback, legacyTextPreferenceMigrated: true, ...(clearText ? { textModelPreference: "" } : {}) });
         } catch { /* 浏览器偏好未能写入时不阻塞启动，下次加载再迁移。 */ }
     } else {
         const setConfig = network.kind === "browser" ? setSessionConfig : useConfigStore.setState;
-        setConfig((state) => ({ config: withChannels(state.config, initial) }));
+        setConfig({ config, blockAutomaticImage, startupImageFallback });
     }
     void importChannelFromUrl();
 }
@@ -429,15 +467,15 @@ export function updateChannels(value: ModelChannel[], { waitForSave = false, cus
         : value).map((channel) => createModelChannel(channel, customScripts));
     if (waitForSave) {
         return channelWrites.save(normalized).then(() => {
-            useConfigStore.setState((state) => ({ config: withChannels(state.config, includeManaged(normalized, state.config.channels)) }));
+            useConfigStore.setState((state) => channelConfigUpdate(state, includeManaged(normalized, state.config.channels)));
         });
     }
     value = includeManaged(normalized, useConfigStore.getState().config.channels);
-    useConfigStore.setState((state) => ({ config: withChannels(state.config, value) }));
+    useConfigStore.setState((state) => channelConfigUpdate(state, value));
     return channelWrites.save(value);
 }
 
-export function showUseGoodAIChannels(account?: UseGoodAIAccount, { allowAutomaticText = true } = {}) {
+export function showUseGoodAIChannels(account?: UseGoodAIAccount, { allowAutomaticText = true, replaceImage = false } = {}) {
     setSessionConfig((state) => {
         // 较新的受管选择或断开以 IndexedDB 回执为准，无需改写旧的浏览器偏好。
         const activeTextPreferenceRevision = account?.textPreferenceRevision;
@@ -446,17 +484,27 @@ export function showUseGoodAIChannels(account?: UseGoodAIAccount, { allowAutomat
         const managed = (account?.channels ?? []).filter((channel) => !account?.invalidChannelIds?.includes(channel.id)).map((channel) => ({
             ...channel, groups: channel.groups.map((group) => ({ ...group, models: callScriptsLoaded ? group.models.map((model) => normalizeUseGoodAIModel(model, [...useCallScriptStore.getState().scripts, ...useCallScriptStore.getState().pluginScripts])) : group.models })),
         }));
-        for (const key of ["imageModel", "videoModel", "textModel", "audioModel"] as const) {
+        const visibleChannels = [...config.channels.filter((channel) => !isUseGoodAIManagedId(channel.id)), ...managed];
+        const visibleConfig = { ...config, channels: visibleChannels };
+        const previousImage = decodeGroupModel(config.imageModel);
+        const imageTarget = findGroupModel(visibleConfig, config.imageModel);
+        const unavailableImage = unavailableNanoModel(config.imageModel, imageTarget, "image");
+        for (const capability of ["image", "video", "text", "audio"] as const) {
+            const key = `${capability}Model` as const;
             const value = decodeGroupModel(config[key]);
+            if (unavailableNanoModel(config[key], findGroupModel(visibleConfig, config[key]), capability)) continue;
             if (value && isUseGoodAIManagedId(value.groupId) &&
                 !managed.find((channel) => channel.id === value.groupId)?.groups[0]?.models.some((model) => model.name === value.model)) {
                 config[key] = "";
             }
         }
         const image = account?.selected.image;
-        if (image && decodeGroupModel(config.imageModel)?.groupId !== image.channelId) {
-            config.imageModel = encodeGroupModel(image.channelId, image.modelId);
-        }
+        const provisionalImage = Boolean(state.startupImageFallback && state.startupImageFallback === state.config.imageModel);
+        const selectedImage = image ? encodeGroupModel(image.channelId, image.modelId) : "";
+        const useAccountImage = selectedImage && (replaceImage ||
+            (provisionalImage || !isUsableModel(visibleConfig, config.imageModel, "image")) &&
+            (!unavailableImage || previousImage?.groupId === image?.channelId) && isUsableModel(visibleConfig, selectedImage, "image"));
+        if (useAccountImage) config.imageModel = selectedImage;
         const text = account?.selected.text;
         if (text && (allowAutomaticText || text.explicit) && !config.textModel &&
             managed.find((channel) => channel.id === text.channelId)?.groups[0]?.models.some((model) =>
@@ -464,14 +512,25 @@ export function showUseGoodAIChannels(account?: UseGoodAIAccount, { allowAutomat
             config.textModel = encodeGroupModel(text.channelId, text.modelId);
         }
         const catalogOnlyChannelIds = account?.catalogOnlyChannelIds;
-        const next = withChannels(config, [...config.channels.filter((channel) => !isUseGoodAIManagedId(channel.id)), ...managed], catalogOnlyChannelIds ?? []);
-        const imageGroup = decodeGroupModel(next.imageModel)?.groupId;
-        if (account?.selected.image === null && imageGroup && isUseGoodAIManagedId(imageGroup)) next.imageModel = "";
-        return { config: next, activeTextPreferenceRevision, catalogOnlyChannelIds };
+        const blockAutomaticImage = image === null;
+        if (image === null && (provisionalImage || previousImage && isUseGoodAIManagedId(previousImage.groupId) && (!imageTarget?.model || unavailableImage))) config.imageModel = "";
+        const next = withChannels(config, visibleChannels, catalogOnlyChannelIds ?? [], blockAutomaticImage);
+        const startupImageFallback = !useAccountImage && (!config.imageModel || provisionalImage) ? next.imageModel || undefined : undefined;
+        return { config: next, activeTextPreferenceRevision, catalogOnlyChannelIds, blockAutomaticImage, startupImageFallback };
     });
+    if (replaceImage) {
+        try { useConfigStore.setState({}); }
+        catch { /* 受管选择已保存，不因浏览器偏好写入失败而报重连失败。 */ }
+    }
 }
 
-function withChannels(config: AiConfig, channels: ModelChannel[], catalogOnlyIds = useConfigStore.getState().catalogOnlyChannelIds ?? []): AiConfig {
+function channelConfigUpdate(state: ConfigStore, channels: ModelChannel[]) {
+    const config = withChannels(state.config, channels);
+    const provisional = network?.kind === "browser" && (!state.config.imageModel || state.config.imageModel === state.startupImageFallback);
+    return { config, startupImageFallback: provisional ? config.imageModel || undefined : undefined };
+}
+
+function withChannels(config: AiConfig, channels: ModelChannel[], catalogOnlyIds = useConfigStore.getState().catalogOnlyChannelIds ?? [], blockAutomaticImage = useConfigStore.getState().blockAutomaticImage): AiConfig {
     const next: AiConfig = {
         ...config,
         baseUrl: network?.kind === "browser" ? USEGOODAI_API_URL : config.baseUrl,
@@ -481,7 +540,7 @@ function withChannels(config: AiConfig, channels: ModelChannel[], catalogOnlyIds
     return {
         ...next,
         generationOptions: normalizeGenerationOptions(config.generationOptions),
-        imageModel: pickDefaultModel(next, "image", config.imageModel, catalogOnlyIds),
+        imageModel: blockAutomaticImage && !config.imageModel ? "" : pickDefaultModel(next, "image", config.imageModel, catalogOnlyIds),
         videoModel: pickDefaultModel(next, "video", config.videoModel, catalogOnlyIds),
         textModel: pickDefaultModel(next, "text", config.textModel, catalogOnlyIds),
         audioModel: pickDefaultModel(next, "audio", config.audioModel, catalogOnlyIds),
@@ -489,9 +548,17 @@ function withChannels(config: AiConfig, channels: ModelChannel[], catalogOnlyIds
 }
 
 function pickDefaultModel(config: AiConfig, capability: ModelCapability, current: string, catalogOnlyIds: string[]) {
-    if (current) return normalizeModelOptionValue(current, config.channels);
+    if (current) {
+        const value = normalizeModelOptionValue(current, config.channels);
+        const target = findGroupModel(config, value);
+        // Keep the unresolved binding if the group has no suitable substitute; never fall through to another key.
+        if (unavailableNanoModel(value, target, capability)) return sameGroupModel(config, target, capability) || value;
+        if (!target?.model || !isUseGoodAIModelUrl(target.channel.baseUrl) || !isNanoBananaModel(target.model.name) ||
+            target.model.capability === capability || (target.model.capability !== "image" && target.model.capability !== "video")) return value;
+    }
     if (network?.kind === "browser" && capability === "text") return "";
     const options = selectableModelsByCapability({ ...config, channels: config.channels.filter((channel) => !catalogOnlyIds.includes(channel.id)) }, capability);
+    if (current) return options.find((option) => !getModelConfigIssue(config, option)) ?? "";
     if (network?.kind === "browser") {
         const preferredName = capability === "image" ? USEGOODAI_DEFAULT_IMAGE_MODEL : undefined;
         const preferred = options.find((option) => modelOptionName(option) === preferredName && !getModelConfigIssue(config, option));

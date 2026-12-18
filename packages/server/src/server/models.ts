@@ -3,7 +3,7 @@ import { z } from "zod";
 import { createParser } from "eventsource-parser";
 import { fetchChannelModels } from "@infinite-canvas/model-runtime/channels";
 import { buildModelApiUrl } from "@infinite-canvas/model-runtime/script";
-import { channelsSchema, type ModelChannel } from "@infinite-canvas/shared/channels";
+import { channelsSchema, type ModelChannel, type VideoRelaySpec } from "@infinite-canvas/shared/channels";
 import { taskSubmissionSchema, localModelRequestSchema, modelErrorMessages, ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import { StorageError } from "@infinite-canvas/shared/storage-data";
 import type { ModelCallUpstream } from "@infinite-canvas/shared/model-calls";
@@ -77,7 +77,15 @@ export function mountModels(app: Express, storage: FsStorage, tasks: ModelTasks)
         const signal = requestSignal(res);
         try {
             const { channel, group } = await findChannelGroup(storage, input.data.groupId);
-            res.json(await fetchChannelModels(channel.baseUrl, group.apiKey, input.data.format, (url) => url, signal));
+            let video: [string, VideoRelaySpec][] | undefined;
+            let unverifiedVideo: string[] | undefined;
+            let videoComplete: boolean | undefined;
+            const names = await fetchChannelModels(channel.baseUrl, group.apiKey, input.data.format, (url) => url, signal, (models, unverified, complete) => {
+                if (models) video = [...models];
+                if (unverified?.size) unverifiedVideo = [...unverified];
+                videoComplete = complete;
+            });
+            res.json({ names, video, unverifiedVideo, videoComplete });
         } catch (error) {
             if (signal.aborted) return;
             if (error instanceof ModelExecutionError) return void res.status(502).json({ error: { code: error.code } });

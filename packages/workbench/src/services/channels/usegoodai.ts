@@ -6,9 +6,9 @@ import {
     isUseGoodAIManagedId, USEGOODAI_API_URL, USEGOODAI_DEFAULT_IMAGE_MODEL,
     useGoodAIAccountId, useGoodAIChannelId, type UseGoodAIPurpose,
 } from "@workbench/constant/usegoodai";
-import { defaultCallScriptId, detectUseGoodAIModel, normalizeUseGoodAIModel, useGoodAIScriptIssue } from "@workbench/lib/model-utils";
+import { defaultCallScriptId, detectUseGoodAIModel, isNanoBananaModel, normalizeUseGoodAIModel, refreshUseGoodAINanoPurpose, useGoodAIScriptIssue } from "@workbench/lib/model-utils";
 import { callScriptsReady, callScriptsLoaded, callScriptSource, listCallScripts, useCallScriptStore } from "@workbench/stores/use-call-script-store";
-import { createModelChannel, decodeGroupModel, encodeGroupModel, getModelConfigIssue, showUseGoodAIChannels, useConfigStore } from "@workbench/stores/use-config-store";
+import { createModelChannel, decodeGroupModel, encodeGroupModel, getModelConfigIssue, isUsableModel, showUseGoodAIChannels, useConfigStore } from "@workbench/stores/use-config-store";
 import { channels } from "./runtime";
 import { openUseGoodAIAccount, readUseGoodAIAccount, readUseGoodAILegacyTarget, updateLegacyUseGoodAIAccount, updateUseGoodAIAccount, type AccountGuard, type LegacyImportSnapshot, type UseGoodAIAccount } from "./usegoodai-storage";
 
@@ -33,9 +33,9 @@ export type UseGoodAIPurposeStatus = "restored" | "never_connected" | "disabled"
 export type UseGoodAIConnectionError = "MODEL_LIST_AUTH" | "MODEL_LIST_LIMITED" | "MODEL_LIST_CONNECTION" | "MODEL_LIST_FAILED" |
     "NO_USABLE_MODELS" | "STORAGE_FAILED" | "MANUAL_REQUIRED" | "CANCELLED" | "CONNECTION_CHANGED";
 
-function setVisible(account?: UseGoodAIAccount) {
+function setVisible(account?: UseGoodAIAccount, replaceImage = false) {
     visibilityRevision++;
-    showUseGoodAIChannels(account, { allowAutomaticText: !legacyHost });
+    showUseGoodAIChannels(account, { allowAutomaticText: !legacyHost, replaceImage });
 }
 
 export async function activateUseGoodAIAccount(accountId: string, guard: AccountGuard, legacy = false) {
@@ -124,17 +124,30 @@ export async function refreshUseGoodAIModels() {
             if (!group.apiKey || !isCurrent()) continue;
             try {
                 let videoModels: ReadonlyMap<string, VideoRelaySpec> | undefined;
-                const names = new Set(await channels.listModels(channel, group, "openai", signal, (value) => { videoModels = value; }, true));
+                let unverifiedVideo: ReadonlySet<string> | undefined;
+                let videoComplete = true;
+                const names = new Set(await channels.listModels(channel, group, "openai", signal, (value, unverified, complete = true) => {
+                    videoModels = value;
+                    unverifiedVideo = unverified;
+                    videoComplete = complete;
+                }, true));
                 if (!isCurrent()) continue;
                 await catalogIdle();
                 if (!isCurrent()) continue;
-                const models = group.models.filter((model) => names.delete(model.name)).map((model) => {
-                    if (!videoModels) return model;
+                const { scripts, pluginScripts } = useCallScriptStore.getState();
+                const customScripts = [...scripts, ...pluginScripts];
+                const models = group.models.filter((model) => names.delete(model.name) || !videoComplete || !videoModels && isNanoBananaModel(model.name)).map((model) => {
+                    if (!videoComplete || !videoModels || (isNanoBananaModel(model.name) && unverifiedVideo?.has(model.name))) return model;
+                    const next = refreshUseGoodAINanoPurpose(model, videoModels, customScripts);
+                    if (next !== model) return next;
                     const { videoSpec: _previous, ...existing } = model;
                     const spec = videoModels.get(model.name);
                     return spec ? { ...existing, videoSpec: spec } : existing;
                 });
-                for (const name of names) models.push(detectUseGoodAIModel(name, videoModels, [...useCallScriptStore.getState().scripts, ...useCallScriptStore.getState().pluginScripts]));
+                for (const name of names) {
+                    if (!videoComplete && !isNanoBananaModel(name)) continue;
+                    models.push(detectUseGoodAIModel(name, !videoComplete || isNanoBananaModel(name) && unverifiedVideo?.has(name) ? undefined : videoModels, customScripts));
+                }
                 const original = JSON.stringify(group.models);
                 if (JSON.stringify(models) === original) continue;
                 const revision = visibilityRevision;
@@ -142,8 +155,8 @@ export async function refreshUseGoodAIModels() {
                     const current = record.channels.find((item) => item.id === channel.id)?.groups[0];
                     if (!current || current.apiKey !== group.apiKey || record.invalidChannelIds?.includes(channel.id) ||
                         JSON.stringify(current.models.map((model) => normalizeUseGoodAIModel(model, [...useCallScriptStore.getState().scripts, ...useCallScriptStore.getState().pluginScripts]))) !== original) return;
-                    return { ...record, channels: record.channels.map((item) => item.id === channel.id
-                        ? { ...item, groups: [{ ...current, models }] } : item) };
+                    const replacement = { ...channel, groups: [{ ...current, models }] };
+                    return { ...record, selected: refreshNanoSelections(record, replacement), channels: record.channels.map((item) => item.id === channel.id ? replacement : item) };
                 });
                 if (saved) {
                     changes?.postMessage(null);
@@ -187,10 +200,29 @@ function preferredModel(channel: ModelChannel, purpose: UseGoodAIPurpose, reques
     const config = { ...useConfigStore.getState().config, channels: [channel] };
     const group = channel.groups[0];
     if (channel.baseUrl !== USEGOODAI_API_URL || !group?.apiKey || group.id !== channel.id) return;
-    const usable = group.models.filter((item) => item.capability === purpose &&
-        !getModelConfigIssue(config, encodeGroupModel(group.id, item.name)));
+    const usable = group.models.filter((item) => {
+        if (item.capability !== purpose) return false;
+        const value = encodeGroupModel(group.id, item.name);
+        return purpose === "image" ? isUsableModel(config, value, "image") : !getModelConfigIssue(config, value);
+    });
     const preferred = requested ?? (purpose === "image" ? USEGOODAI_DEFAULT_IMAGE_MODEL : undefined);
     return usable.find((item) => item.name === preferred) ?? (requested ? undefined : usable[0]);
+}
+
+function refreshNanoSelections(record: UseGoodAIAccount, channel: ModelChannel) {
+    const selected = { ...record.selected };
+    const { config, startupImageFallback } = useConfigStore.getState();
+    const currentImage = config.imageModel !== startupImageFallback ? decodeGroupModel(config.imageModel) : undefined;
+    for (const purpose of ["image", "text"] as const) {
+        const previous = purpose === "image" && record.selected.image === undefined
+            ? currentImage && { channelId: currentImage.groupId, modelId: currentImage.model } : selectionFor(record, purpose);
+        if (previous?.channelId !== channel.id || !isNanoBananaModel(previous.modelId)) continue;
+        const next = channel.groups[0].models.find((model) => model.name === previous.modelId);
+        if (next?.capability === purpose || !next && !record.channels.find(({ id }) => id === channel.id)?.groups[0]?.models.some(({ name }) => name === previous.modelId)) continue;
+        const fallback = purpose === "image" ? preferredModel(channel, purpose) : undefined;
+        selected[purpose] = fallback ? { ...previous, modelId: fallback.name } : null;
+    }
+    return selected;
 }
 
 function selectionFor(record: UseGoodAIAccount, purpose: UseGoodAIPurpose) {
@@ -267,15 +299,23 @@ export async function connectUseGoodAI(data: UseGoodAIConnect, guard: AccountGua
     const channel = createModelChannel({ id, name: groupName, baseUrl: USEGOODAI_API_URL, groups: [{ id, name: groupName, apiKey, models: [] }] });
     const group = channel.groups[0];
     let names: string[] = [];
+    let videoModels: ReadonlyMap<string, VideoRelaySpec> | undefined;
+    let unverifiedVideo: ReadonlySet<string> | undefined;
+    let videoComplete = true;
+    const incompleteNano = (name: string) => isNanoBananaModel(name) && (!videoModels || !videoComplete || unverifiedVideo?.has(name));
+    const checkingExistingImage = () => purpose === "image" && (modelId ? incompleteNano(modelId) : !videoModels || !videoComplete || [...(unverifiedVideo ?? [])].some(isNanoBananaModel));
     const validate = async (): Promise<UseGoodAIConnectionError | undefined> => {
         try {
-            let videoModels: ReadonlyMap<string, VideoRelaySpec> | undefined;
-            names = await channels.listModels(channel, group, "openai", guard.signal, (models) => { videoModels = models; });
+            names = await channels.listModels(channel, group, "openai", guard.signal, (models, unverified, complete = true) => {
+                videoModels = models;
+                unverifiedVideo = unverified;
+                videoComplete = complete;
+            });
             const unique = [...new Set(names.filter((name) => typeof name === "string" && name.trim()))];
             if (data.purpose === "text" && !unique.includes(data.modelId)) return "NO_USABLE_MODELS";
-            group.models = unique.map((name) => data.purpose === "text" && name === data.modelId
+            group.models = unique.map((name) => data.purpose === "text" && name === data.modelId && !isNanoBananaModel(name)
                 ? { name, capability: "text", scriptId: "openai-text" }
-                : detectUseGoodAIModel(name, videoModels, [...useCallScriptStore.getState().scripts, ...useCallScriptStore.getState().pluginScripts]));
+                : detectUseGoodAIModel(name, incompleteNano(name) ? undefined : videoModels, [...useCallScriptStore.getState().scripts, ...useCallScriptStore.getState().pluginScripts]));
         } catch (error) {
             if (!active()) return "CANCELLED";
             if (error instanceof ModelExecutionError &&
@@ -283,9 +323,9 @@ export async function connectUseGoodAI(data: UseGoodAIConnect, guard: AccountGua
             return "MODEL_LIST_FAILED";
         }
         if (!active()) return "CANCELLED";
-        if (!group.models.length || (modelId && !names.includes(modelId))) return "NO_USABLE_MODELS";
+        if ((!group.models.length || modelId && !names.includes(modelId)) && !checkingExistingImage()) return "NO_USABLE_MODELS";
         // 最终脚本检查在合并后执行，否则隐藏默认脚本会挡住有效的手选脚本。
-        if (purpose && !group.models.some((item) => item.capability === purpose && (!modelId || item.name === modelId))) return "NO_USABLE_MODELS";
+        if (purpose && !checkingExistingImage() && !group.models.some((item) => item.capability === purpose && (!modelId || item.name === modelId))) return "NO_USABLE_MODELS";
     };
     try {
         await callScriptsReady;
@@ -328,7 +368,7 @@ export async function connectUseGoodAI(data: UseGoodAIConnect, guard: AccountGua
                 for (const other of ["image", "text"] as const) {
                     if (other === purpose) continue;
                     const selection = selectionFor(record, other);
-                    if (selection?.channelId === id && (!names.includes(selection.modelId) || selection.modelId === modelId)) {
+                    if (selection?.channelId === id && (selection.modelId === modelId || !names.includes(selection.modelId) && !incompleteNano(selection.modelId))) {
                         conflict = "NO_USABLE_MODELS";
                         return;
                     }
@@ -336,13 +376,17 @@ export async function connectUseGoodAI(data: UseGoodAIConnect, guard: AccountGua
                 const merged = new Map(group.models.map((item) => [item.name, item]));
                 for (const item of previous?.models ?? []) {
                     const fresh = merged.get(item.name);
-                    if (!fresh || (purpose === "text" && item.name === modelId)) continue;
+                    if (incompleteNano(item.name)) {
+                        merged.set(item.name, item);
+                        continue;
+                    }
+                    if (!fresh || purpose === "text" && item.name === modelId) continue;
                     const customScripts = [...useCallScriptStore.getState().scripts, ...useCallScriptStore.getState().pluginScripts];
                     const custom = customScripts.some((script) => script.id === item.scriptId);
                     const automatic = !custom && (!item.scriptId || item.scriptId === defaultCallScriptId(item.name, item.capability) ||
                         (item.capability === "video" && item.scriptId === "usegoodai-video"));
                     const protectedChoice = fresh.capability === item.capability && !automatic;
-                    const previousProtection = item.name !== modelId && item.capability !== "video" && fresh.capability !== "video" &&
+                    const previousProtection = !isNanoBananaModel(item.name) && item.name !== modelId && item.capability !== "video" && fresh.capability !== "video" &&
                         (!purpose || purpose === "text" || item.capability === "text");
                     if (protectedChoice || previousProtection) {
                         const { videoSpec: _previousSpec, ...previousModel } = item;
@@ -350,10 +394,11 @@ export async function connectUseGoodAI(data: UseGoodAIConnect, guard: AccountGua
                     }
                 }
                 group.models = [...merged.values()];
+                const selected = refreshNanoSelections(record, channel);
                 if (!purpose) {
                     for (const currentPurpose of ["image", "text"] as const) {
-                        const selected = selectionFor(record, currentPurpose);
-                        if (selected?.channelId === id && !preferredModel(channel, currentPurpose, selected.modelId)) {
+                        const previous = selectionFor({ ...record, selected }, currentPurpose);
+                        if (previous?.channelId === id && !preferredModel(channel, currentPurpose, previous.modelId)) {
                             conflict = "NO_USABLE_MODELS";
                             return;
                         }
@@ -364,18 +409,22 @@ export async function connectUseGoodAI(data: UseGoodAIConnect, guard: AccountGua
                         const value = config[`${capability}Model`];
                         const selected = decodeGroupModel(value);
                         if (selected?.groupId !== id || getModelConfigIssue(config, value)) continue;
-                        const model = group.models.find((item) => item.name === selected.model && item.capability === capability);
-                        if (!model || getModelConfigIssue({ ...config, channels: [channel] }, value)) {
+                        const model = group.models.find((item) => item.name === selected.model);
+                        const changedNano = model && isNanoBananaModel(model.name) && !incompleteNano(model.name) && model.capability !== capability;
+                        if (changedNano) continue;
+                        if (!model || model.capability !== capability || getModelConfigIssue({ ...config, channels: [channel] }, value)) {
                             conflict = "NO_USABLE_MODELS";
                             return;
                         }
                     }
-                    return { ...record, channels: [...record.channels.filter((item) => item.id !== id), channel],
+                    return { ...record, selected, channels: [...record.channels.filter((item) => item.id !== id), channel],
                         catalogOnlyChannelIds: previousChannel ? record.catalogOnlyChannelIds : [...new Set([...(record.catalogOnlyChannelIds ?? []), id])],
                         disconnected: record.disconnected.filter((item) => item !== id),
                         invalidChannelIds: record.invalidChannelIds?.filter((item) => item !== id) };
                 }
-                const model = preferredModel(channel, purpose, modelId);
+                const existingSelection = checkingExistingImage() ? selectionFor(record, "image") : undefined;
+                const previousImage = existingSelection?.channelId === id && incompleteNano(existingSelection.modelId) ? existingSelection.modelId : undefined;
+                const model = preferredModel(channel, purpose, modelId ?? previousImage);
                 if (!model) {
                     conflict = "NO_USABLE_MODELS";
                     return;
@@ -383,7 +432,7 @@ export async function connectUseGoodAI(data: UseGoodAIConnect, guard: AccountGua
                 return {
                     ...record,
                     channels: [...record.channels.filter((item) => item.id !== id), channel],
-                    selected: { ...record.selected, [purpose]: { channelId: id, modelId: model.name, explicit: snapshot !== undefined } },
+                    selected: { ...selected, [purpose]: { channelId: id, modelId: model.name, explicit: snapshot !== undefined } },
                     catalogOnlyChannelIds: record.catalogOnlyChannelIds?.filter((channelId) => channelId !== id),
                     textPreferenceRevision: purpose === "text" ? crypto.randomUUID() : record.textPreferenceRevision,
                     disconnected: record.disconnected.filter((item) => item !== id),
@@ -397,7 +446,7 @@ export async function connectUseGoodAI(data: UseGoodAIConnect, guard: AccountGua
             if (active()) {
                 if (legacy) legacyHost = true;
                 changeActiveAccount(accountId);
-                setVisible(saved);
+                setVisible(saved, purpose === "image");
             }
             changes?.postMessage(null);
         });
@@ -417,7 +466,7 @@ export async function selectUseGoodAIGroup(id: string, purpose: UseGoodAIPurpose
         if (model) return { ...record, selected: { ...record.selected, [purpose]: { channelId: id, modelId: model.name, explicit: true } },
             textPreferenceRevision: purpose === "text" ? crypto.randomUUID() : record.textPreferenceRevision };
     });
-    if (saved && guard.isCurrent()) setVisible(saved);
+    if (saved && guard.isCurrent()) setVisible(saved, purpose === "image");
     if (saved) changes?.postMessage(null);
 }
 

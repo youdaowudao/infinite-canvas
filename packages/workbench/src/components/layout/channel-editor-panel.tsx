@@ -4,6 +4,7 @@ import type { ChannelModel, ModelChannel, ModelGroup, ModelListFormat } from "@i
 import { ModelExecutionError, modelErrorMessages } from "@infinite-canvas/shared/model-http";
 import { StorageError } from "@infinite-canvas/shared/storage-data";
 import { modelCapabilityLabels } from "@workbench/constant/labels";
+import { isUseGoodAIModelUrl } from "@workbench/constant/usegoodai";
 import { Button as SettingsButton } from "@infinite-canvas/plugin-sdk/ui/button";
 import { Input as SettingsInput } from "@infinite-canvas/plugin-sdk/ui/input";
 import { ChevronRight, CircleAlert, CircleX, CodeXml, LoaderCircle, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
@@ -14,7 +15,7 @@ import { toast } from "sonner";
 import { ModelIcon } from "@workbench/components/model-icon";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { network } from "@workbench/services/network/runtime";
-import { defaultCallScriptId, defaultUseGoodAIScriptId, detectChannelModel, detectUseGoodAIModel, normalizeUseGoodAIModel, refreshUseGoodAIVideoModel } from "@workbench/lib/model-utils";
+import { defaultCallScriptId, defaultUseGoodAIScriptId, detectChannelModel, detectUseGoodAIModel, isNanoBananaModel, normalizeUseGoodAIModel, normalizeUseGoodAINanoModel, refreshUseGoodAINanoPurpose, refreshUseGoodAIVideoModel } from "@workbench/lib/model-utils";
 import { channels } from "@workbench/services/channels/runtime";
 import { channelWrites, createModelGroup, useConfigStore } from "@workbench/stores/use-config-store";
 import { callScriptsLoaded, listCallScripts, useCallScriptStore } from "@workbench/stores/use-call-script-store";
@@ -32,13 +33,16 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel }: {
     const removedBuiltinIds = useCallScriptStore((state) => state.removedBuiltinIds);
     const pluginScripts = useCallScriptStore((state) => state.pluginScripts);
     const scripts = listCallScripts(savedScripts, removedBuiltinIds, pluginScripts);
+    const publicSite = network.kind === "browser";
+    const localSite = !publicSite && isUseGoodAIModelUrl(channel.baseUrl);
+    const customScripts = [...savedScripts, ...pluginScripts];
     const [search, setSearch] = useState("");
     const searchInput = useRef<HTMLInputElement>(null);
     const [selected, setSelected] = useState(() => new Set<string>());
     const [manual, setManual] = useState("");
     const [listFormat, setListFormat] = useState<ModelListFormat>("openai");
     const [loading, setLoading] = useState(false);
-    const [fetched, setFetched] = useState<FetchedModelList | null>(null);
+    const [fetched, setFetched] = useState<(FetchedModelList & { unverifiedVideo?: ReadonlySet<string>; videoComplete?: boolean }) | null>(null);
     const request = useRef<AbortController | null>(null);
     const [callTarget, setCallTarget] = useState<{ model: ChannelModel; trigger: HTMLButtonElement } | null>(null);
     const group = channel.groups.find((item) => item.id === groupId);
@@ -82,23 +86,35 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel }: {
         patchGroup({ models: group!.models.filter((model) => !names.has(model.name)) });
         setSelected((current) => new Set([...current].filter((name) => !names.has(name))));
     };
-    const addModels = (names: string[], videoModels?: ReadonlyMap<string, VideoRelaySpec>, catalogNames?: string[]) => {
+    const addModels = (names: string[], videoModels?: ReadonlyMap<string, VideoRelaySpec>, catalogNames?: string[], unverifiedVideo?: ReadonlySet<string>, videoComplete = true) => {
         const current = useConfigStore.getState().config.channels.find((item) => item.id === channel.id)!;
         const active = current.groups.find((item) => item.id === groupId);
         if (!active) return;
         const refreshed = active.models.map((original) => {
-            const model = network.kind === "browser" && callScriptsLoaded && catalogNames?.includes(original.name) ? normalizeUseGoodAIModel(original, [...savedScripts, ...pluginScripts]) : original;
-            if (!videoModels) return model;
-            return refreshUseGoodAIVideoModel(model, videoModels, callScriptsLoaded ? [...savedScripts, ...pluginScripts] : null);
+            if ((publicSite || localSite) && isNanoBananaModel(original.name) && (!videoComplete || unverifiedVideo?.has(original.name))) return original;
+            const listed = callScriptsLoaded && catalogNames?.includes(original.name);
+            if (listed && (publicSite || localSite)) {
+                const next = refreshUseGoodAINanoPurpose(original, videoModels, customScripts, localSite);
+                if (next !== original) return next;
+            }
+            const match = listed && !videoModels?.has(original.name);
+            const model = match && publicSite ? normalizeUseGoodAIModel(original, customScripts)
+                : match && localSite ? normalizeUseGoodAINanoModel(original, customScripts) : original;
+            return publicSite && catalogNames && videoModels ? refreshUseGoodAIVideoModel(model, videoModels, callScriptsLoaded ? customScripts : null) : model;
         });
-        const next = [...refreshed, ...names.filter((name) => !active.models.some((model) => model.name === name))
-            .map((name) => network.kind === "browser" ? detectUseGoodAIModel(name, videoModels, [...savedScripts, ...pluginScripts]) : detectChannelModel(name))];
+        const next = [...refreshed, ...names.filter((name) => !active.models.some((model) => model.name === name)).map((name) => {
+            const known = isNanoBananaModel(name) && (!videoComplete || unverifiedVideo?.has(name)) ? undefined : videoModels;
+            if (publicSite) return detectUseGoodAIModel(name, known, customScripts);
+            if (!localSite || !isNanoBananaModel(name)) return detectChannelModel(name);
+            return known?.has(name) ? { name, capability: "video" as const, scriptId: defaultCallScriptId(name, "video") }
+                : detectUseGoodAIModel(name, known, customScripts);
+        })];
         if (JSON.stringify(next) !== JSON.stringify(active.models)) onChange({ ...current, groups: current.groups.map((item) => item.id === groupId ? { ...item, models: next } : item) });
         setSearch("");
     };
     const addManual = () => {
         if (!manual) return;
-        addModels([manual]);
+        addModels([manual], new Map());
         setManual("");
     };
     const fetchModels = async (trigger: HTMLButtonElement) => {
@@ -113,15 +129,21 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel }: {
         try {
             await channelWrites.flush();
             let videoModels: ReadonlyMap<string, VideoRelaySpec> | undefined;
-            const models = [...new Set(await channels.listModels(channel, group!, network.kind === "browser" ? "openai" : listFormat, controller.signal, (names) => { videoModels = names; }))];
+            let unverifiedVideo: ReadonlySet<string> | undefined;
+            let videoComplete: boolean | undefined;
+            const models = [...new Set(await channels.listModels(channel, group!, network.kind === "browser" ? "openai" : listFormat, controller.signal, (video, unverified, complete) => {
+                videoModels = video;
+                unverifiedVideo = unverified;
+                videoComplete = complete;
+            }))];
             if (controller.signal.aborted) return;
             if (!models.length) {
                 toast.info("未获取到可用模型", workbenchMessageOptions.info);
             } else if (models.length > 5) {
-                if (videoModels || network.kind === "browser") addModels([], videoModels, models);
-                setFetched({ models, videoModels, trigger, signal: controller.signal });
+                if (publicSite || localSite) addModels([], videoModels, models, unverifiedVideo, videoComplete);
+                setFetched({ models, videoModels, unverifiedVideo, videoComplete, trigger, signal: controller.signal });
             } else {
-                addModels(models, videoModels, models);
+                addModels(models, videoModels, models, unverifiedVideo, videoComplete);
                 toast.success(`已拉取 ${models.length} 个模型`, workbenchMessageOptions.success);
             }
         } catch (error) {
@@ -216,7 +238,7 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel }: {
                                                 <span className="min-w-0 flex-1 truncate text-left text-xs">{script?.name ?? "选择调用方式"}</span>
                                                 <ChevronRight aria-hidden="true" className="size-3.5 shrink-0" />
                                             </SettingsButton>
-                                            <ChannelSegments label={`${model.name} 的用途`} options={modelCapabilities} labels={modelCapabilityLabels} value={model.capability} onChange={(capability) => updateModel({ ...model, capability, scriptId: network.kind === "browser" ? defaultUseGoodAIScriptId(model.name, capability, [...savedScripts, ...pluginScripts]) : defaultCallScriptId(model.name, capability) })} />
+                                            <ChannelSegments label={`${model.name} 的用途`} options={modelCapabilities} labels={modelCapabilityLabels} value={model.capability} onChange={(capability) => updateModel({ ...model, capability, scriptId: publicSite || localSite && capability === "image" && isNanoBananaModel(model.name) ? defaultUseGoodAIScriptId(model.name, capability, customScripts) : defaultCallScriptId(model.name, capability) })} />
                                             <ChannelRemoveConfirmation question={`移除模型「${model.name}」？`} action="移除" fallbackFocus={searchInput} onConfirm={() => removeModels(new Set([model.name]))}>
                                                 <SettingsButton type="button" variant="ghost" size="xs" className={styles.channelDelete} aria-label={`移除模型 ${model.name}`}><Trash2 aria-hidden className="size-3.5" />移除</SettingsButton>
                                             </ChannelRemoveConfirmation>
@@ -228,7 +250,7 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel }: {
                     </div>
                 ) : <div className="py-8 text-center text-sm text-(--channel-secondary)">选择或新增 Key 分组，填写密钥并管理模型。</div>}
             </div>
-            {fetched && group ? <ModelSelectModal group={group} {...fetched} onConfirm={(names) => addModels(names, fetched.videoModels, fetched.models)} onClose={() => setFetched(null)} /> : null}
+            {fetched && group ? <ModelSelectModal group={group} {...fetched} onConfirm={(names) => addModels(names, fetched.videoModels, fetched.models, fetched.unverifiedVideo, fetched.videoComplete)} onClose={() => setFetched(null)} /> : null}
             {callTarget ? <ModelCallSelectModal {...callTarget} onSelect={updateModel} onClose={() => setCallTarget(null)} /> : null}
         </div>
     );

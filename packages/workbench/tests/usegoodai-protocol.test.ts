@@ -6,10 +6,12 @@ import { executeModel, queryImageTask, submitImageTask } from "@infinite-canvas/
 import { traceValue, redactMediaText, type ScriptHost } from "@infinite-canvas/model-runtime/script";
 import { useGoodAIImageScript } from "@infinite-canvas/model-runtime/call-scripts/usegoodai";
 import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
-import { normalizeUseGoodAIModel, defaultUseGoodAIScriptId, detectUseGoodAIModel, useGoodAIScriptIssue, refreshUseGoodAIVideoModel } from "../src/lib/model-utils";
+import { normalizeUseGoodAIModel, defaultUseGoodAIScriptId, detectUseGoodAIModel, useGoodAIScriptIssue, refreshUseGoodAINanoPurpose, refreshUseGoodAIVideoModel } from "../src/lib/model-utils";
 import { imageRequestGeometry } from "../src/services/api/image-geometry";
+import { fixedImageSize } from "../src/lib/media-size";
 import { mediaDataUrlRanges } from "@infinite-canvas/model-runtime/image-data";
 import { mountModels } from "../../server/src/server/models";
+import { createHttpChannels } from "../src/services/channels/http";
 
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEX/AAAZ4gk3AAAAK3RFWHRDcmVhdGlvbiBUaW1lAFR1ZSwgMDggRGVjIDIwMjYgMDU6MTg6MDUgR01U9B930AAAABx0RVh0U29mdHdhcmUASW1hZ2VTY3JpcHQgdjMuMjAuM3CbT5MAAAAKSURBVHheY2AAAAACAAHeno+/AAAAAElFTkSuQmCC";
 const inline = `data:image/png;base64,${png}`;
@@ -329,6 +331,41 @@ test("CLI execute 插件入口等待并保存图片，批次明确失败时原�
     assert.equal(posts, 4);
 });
 
+test("本地渠道目录 API 将显式视频规格交给渠道 adapter，不用名称猜测 Nano 用途", async (t) => {
+    const group = { id: "site", name: "site", apiKey: "test", models: [] };
+    const channel = { id: "channel", name: "site", baseUrl: root, groups: [group] };
+    let handler: (req: any, res: any) => Promise<void>;
+    mountModels({ get() {}, put() {}, post(path: string, action: typeof handler) { if (path === "/api/channels/models") handler = action; } } as never,
+        { read: async () => ({ value: [channel] }) } as never, {} as never);
+    const nanoVideo = "nano-banana-video-demo";
+    const nanoImage = "nano-banana-pro-runway-fashion";
+    const nanoUnverified = "nano-banana-incomplete";
+    const video = { protocol: "openai_video_relay", combinations: [] };
+    let catalog: object[] = [{ id: nanoVideo, video }, { id: nanoImage }, { id: nanoUnverified, video: { protocol: video.protocol } }];
+    t.mock.method(axios, "get", async () => ({ data: { data: catalog } }));
+    t.mock.method(globalThis, "fetch", async (url: string, request: RequestInit) => {
+        assert.equal(url, "/api/channels/models");
+        let data: unknown;
+        await handler({ body: JSON.parse(String(request.body)) }, { on() {}, json(value: unknown) { data = value; } });
+        return Response.json(data);
+    });
+    let specs: unknown;
+    let unverifiedVideo: string[] = [];
+    const names = await createHttpChannels().listModels(channel, group, "openai", undefined, (value, unverified) => {
+        specs = [...(value ?? [])];
+        unverifiedVideo = [...(unverified ?? [])];
+    });
+    assert.deepEqual(names, [nanoUnverified, nanoImage, nanoVideo]);
+    assert.deepEqual(specs, [[nanoVideo, video]]);
+    assert.deepEqual(unverifiedVideo, [nanoUnverified]);
+    assert.equal(refreshUseGoodAINanoPurpose({ name: nanoImage, capability: "audio" }, new Map(), [], true).capability, "image");
+    catalog = [{ id: nanoVideo }, { id: "a-video", video }, {}];
+    assert.deepEqual(await createHttpChannels().listModels(channel, group, "openai", undefined, (specs, _unverified, complete) => {
+        assert.equal(complete, false);
+        assert.deepEqual([...(specs ?? [])], [["a-video", video]]);
+    }), ["a-video", nanoVideo]);
+});
+
 test("调用记录脱敏保留图片后普通文本", () => {
     const wrapped = png.slice(0, 40) + "\n" + png.slice(40);
     const value = `data:image/png;base64,${wrapped}`;
@@ -346,6 +383,12 @@ test("手工刷新对同 ID 自定义视频只更新规格，不替换脚本", (
     assert.deepEqual(refreshUseGoodAIVideoModel(previous, catalog, [{ id: previous.scriptId }]), { ...previous, videoSpec: spec });
     assert.deepEqual(refreshUseGoodAIVideoModel(previous, catalog, [{ id: "usegoodai-video" }]), { ...previous, videoSpec: spec });
     assert.equal(refreshUseGoodAIVideoModel(previous, catalog, null), previous);
+    const nano = { name: "nano-banana-preview", capability: "image" as const, scriptId: call.scriptId };
+    const nanoVideo = new Map([[nano.name, spec]]);
+    const localVideo = refreshUseGoodAINanoPurpose(nano, nanoVideo, [], true);
+    assert.deepEqual(localVideo, { name: nano.name, capability: "video", scriptId: "openai-video" });
+    assert.equal(refreshUseGoodAINanoPurpose(localVideo, undefined, [], true), localVideo);
+    assert.deepEqual(refreshUseGoodAINanoPurpose(localVideo, new Map(), [], true), nano);
 });
 
 test("沿用 geometry：手动像素无档位，undefined 旧意图仍保留原反推", () => {
@@ -353,10 +396,28 @@ test("沿用 geometry：手动像素无档位，undefined 旧意图仍保留原�
     assert.equal(imageRequestGeometry("2048x2048", undefined).resolution, "2K");
 });
 
+test("8K 档位按意图保留，手填相同像素不会推断为 8K", () => {
+    assert.deepEqual(imageRequestGeometry("8192x4608", { scale: "8k", ratio: "16:9" }), { size: "8192x4608", resolution: "8K", ratio: "16:9" });
+    assert.equal(imageRequestGeometry("8192x4608", null).resolution, undefined);
+    const panorama = fixedImageSize("3001x1800", null, "2:1");
+    assert.deepEqual(imageRequestGeometry(panorama.size, panorama.imageSizeIntent, false, panorama.fixedImagePixelRatio), { size: "3001x1501", ratio: "2:1", resolution: undefined });
+    const synchronous = fixedImageSize("2048x1152", null, "2:1");
+    assert.equal(imageRequestGeometry(synchronous.size, synchronous.imageSizeIntent).resolution, "2K");
+    const legacy = fixedImageSize("2048x1152", undefined, "2:1");
+    assert.equal(imageRequestGeometry(legacy.size, legacy.imageSizeIntent, false, legacy.fixedImagePixelRatio).resolution, "2K");
+    const panorama8k = fixedImageSize("8192x4608", { scale: "8k", ratio: "16:9" }, "2:1");
+    assert.equal(imageRequestGeometry(panorama8k.size, panorama8k.imageSizeIntent, false, panorama8k.fixedImagePixelRatio).resolution, "8K");
+    assert.deepEqual(imageRequestGeometry("1:1", { scale: "auto", ratio: "1:1" }), { size: "1024x1024", resolution: undefined, ratio: "1:1" });
+});
+
 test("归一化只改匹配的本站内置选择，原模型名称和自定义脚本保留", () => {
+    const name = "NANO-BANANA-pro-runway-fashion";
     for (const id of [undefined, "gemini-image", "openai-chat-image", "openai-image"]) {
-        assert.equal(normalizeUseGoodAIModel({ name: "nano-banana-2", capability: "image", scriptId: id }).scriptId, call.scriptId);
+        assert.deepEqual(normalizeUseGoodAIModel({ name, capability: "image", scriptId: id }), { name, capability: "image", scriptId: call.scriptId });
     }
+    assert.equal(detectUseGoodAIModel(name, new Map()).scriptId, call.scriptId);
+    assert.equal(detectUseGoodAIModel(name).capability, "image");
+    assert.equal(defaultUseGoodAIScriptId(name, "text"), "openai-text");
     assert.equal(normalizeUseGoodAIModel({ name: "nano-banana-2", capability: "image", scriptId: "custom" }).scriptId, "custom");
     assert.equal(normalizeUseGoodAIModel({ name: "nano-banana-2", capability: "image", scriptId: "gemini-image" }, [{ id: "gemini-image" }]).scriptId, "gemini-image");
     for (const name of ["gemini-image", "gemini-image-preview", " GEMINI-2.5-IMAGE "]) {

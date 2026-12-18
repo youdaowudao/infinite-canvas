@@ -8,6 +8,8 @@ import { computeMediaSize, inferMediaRatio, inferMediaScale, mediaRatioOptions, 
 import { OptionValueInput } from "./option-value-input";
 import { ArrowLeftRight } from "lucide-react";
 import { findGroupModel, type AiConfig } from "@workbench/stores/use-config-store";
+import { useCallScriptStore } from "@workbench/stores/use-call-script-store";
+import { useGoodAIImageScript } from "@infinite-canvas/model-runtime/call-scripts/usegoodai";
 
 export const imageQualityOptions = [
     { value: "auto", label: "自动" },
@@ -48,10 +50,14 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const dimensions = readMediaDimensions(activeSize, selectedScale, selectedRatio);
     const selectedModel = findGroupModel(config, config.model)?.model;
     const scriptId = (selectedModel?.capability === "image" ? selectedModel : findGroupModel(config, config.imageModel)?.model)?.scriptId;
-    const ratioProtocol = scriptId === "gemini-image" || scriptId === "usegoodai-responses-image";
+    const nanoBuiltin = useCallScriptStore((state) => scriptId === useGoodAIImageScript.id && !state.removedBuiltinIds.includes(scriptId) &&
+        !state.scripts.some((script) => script.id === scriptId) && !state.pluginScripts.some((script) => script.id === scriptId));
+    const ratioProtocol = scriptId === "gemini-image" || nanoBuiltin;
     const options = normalizeGenerationOptions(config.generationOptions);
     const qualityList = visibleOptions(options.quality, quality);
-    const scaleList = visibleOptions(options.imageScale, selectedScale);
+    const scales = nanoBuiltin && !options.imageScale.some((option) => option.value === "8k")
+        ? [...options.imageScale, { value: "8k", label: "8K" }] : options.imageScale;
+    const scaleList = visibleOptions(scales, selectedScale);
     const ratioEntries = options.imageRatio.map((option) => ({ ...option, ...(parseAspectRatio(option.value) ?? { width: 0, height: 0 }) }));
     const ratioList = visibleOptions(ratioEntries, selectedRatio)
         .map((option) => ({ ...option, ...(parseAspectRatio(option.value) ?? { width: 0, height: 0 }) }));
@@ -60,7 +66,7 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
         .sort((a, b) => Number(a.value) - Number(b.value));
     const applySize = (scale: string, ratio: string) => onConfigChange({ size: computeMediaSize(scale, ratio), imageSizeIntent: { scale, ratio } });
     const selectScale = (scale: string) => applySize(scale, fixedRatio ?? selectedRatio);
-    const selectRatio = (ratio: string) => applySize(selectedScale, ratio);
+    const selectRatio = (ratio: string) => applySize(nanoBuiltin && manualSize ? "auto" : selectedScale, ratio);
     const updateDimension = (key: "width" | "height", value: number | null) => {
         if (!Number.isSafeInteger(value) || value! <= 0 || value === dimensions[key]) return;
         const next = value!;

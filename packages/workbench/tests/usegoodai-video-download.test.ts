@@ -14,15 +14,25 @@ initializeStorage(createMemoryStorage());
 initializeNetwork({ kind: "browser", url: (url) => url });
 initializeWorkspaceConfig(createMemoryWorkspaceConfig());
 let catalogNames: string[] = [];
-let catalogSpecs = new Map<string, VideoRelaySpec>();
-initializeChannels({ load: async () => [], save: async (value) => value, listModels: async (_channel, _group, _format, _signal, onVideoModels) => {
-    onVideoModels?.(catalogSpecs);
+let catalogSpecs: Map<string, VideoRelaySpec> | undefined = new Map();
+let unverifiedVideo: ReadonlySet<string> | undefined;
+let videoComplete = true;
+let catalogLoads = 0;
+let savedChannels: import("@infinite-canvas/shared/channels").ModelChannel[] = [];
+initializeChannels({ load: async () => savedChannels, save: async (value) => value, listModels: async (_channel, _group, _format, _signal, onVideoModels) => {
+    catalogLoads++;
+    onVideoModels?.(catalogSpecs, unverifiedVideo, videoComplete);
     return catalogNames;
 } });
 Object.defineProperty(globalThis, "indexedDB", { value: indexedDB, configurable: true });
+const preferences = new Map<string, string>();
+Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: (key: string) => preferences.get(key) ?? null, setItem: (key: string, value: string) => preferences.set(key, value),
+    removeItem: (key: string) => preferences.delete(key),
+} });
 Object.defineProperty(navigator, "locks", { value: { request: async (_name: string, _options: unknown, action: () => unknown) => action() }, configurable: true });
 const { createBrowserModels, grokContentUrl } = await import("../src/services/api/models/browser");
-const { useConfigStore, defaultConfig, createModelChannel } = await import("../src/stores/use-config-store");
+const { useConfigStore, defaultConfig, createModelChannel, findGroupModel, getModelConfigIssue, showUseGoodAIChannels, updateChannels, loadChannelConfig, resolveModelForCapability } = await import("../src/stores/use-config-store");
 const { useCallScriptStore, listCallScripts, callScriptSource } = await import("../src/stores/use-call-script-store");
 const { activatePlugin, deactivatePlugin } = await import("../src/lib/plugins/runtime");
 const events: any[] = [];
@@ -31,9 +41,9 @@ await activatePlugin({ name: "test-recorder", version: "1.0.0", infiniteCanvas: 
 });
 after(() => deactivatePlugin("test-recorder"));
 const { initializeModels } = await import("../src/services/api/models/runtime");
-const { waitForVideoGenerationTask, createVideoGenerationTask } = await import("../src/services/api/video");
-const { activateUseGoodAIAccount, connectUseGoodAI, readUseGoodAISnapshot, selectUseGoodAIModelScript } = await import("../src/services/channels/usegoodai");
-const { readUseGoodAIAccount } = await import("../src/services/channels/usegoodai-storage");
+const { waitForVideoGenerationTask, createVideoGenerationTask, prepareVideoGeneration } = await import("../src/services/api/video");
+const { activateUseGoodAIAccount, connectUseGoodAI, readUseGoodAISnapshot, refreshUseGoodAIModels, selectUseGoodAIModelScript } = await import("../src/services/channels/usegoodai");
+const { openUseGoodAIAccount, readUseGoodAIAccount, updateUseGoodAIAccount, readUseGoodAIHasImageSelection } = await import("../src/services/channels/usegoodai-storage");
 const adapter = createBrowserModels();
 initializeModels(adapter);
 
@@ -331,19 +341,143 @@ test("显式画图目标重连保留手选，隐藏默认不提前失败；视�
             tx.oncomplete = () => { request.result.close(); resolve(); };
         };
     });
-    catalogNames = [connection.modelId, model];
-    catalogSpecs = new Map([[model, spec]]);
+    const existingNanoVideo = "nano-banana-pro";
+    const relayNanoVideo = "nano-banana-grok-video-demo";
+    const restoredAccount = "18";
+    const restoredId = `usegoodai-managed:${restoredAccount}:1`;
+    await openUseGoodAIAccount(restoredAccount, guard);
+    await updateUseGoodAIAccount(restoredAccount, guard, (record) => ({ ...record,
+        selected: { image: { channelId: restoredId, modelId: connection.modelId, explicit: true } }, channels: [{
+        id: restoredId, name: "test", baseUrl: "https://api.usegoodai.com", groups: [{ id: restoredId, name: "test", apiKey: "test-key", models: [
+            { name: connection.modelId, capability: "image", scriptId: "usegoodai-responses-image" },
+            { name: relayNanoVideo, capability: "video", scriptId: "usegoodai-video", videoSpec: spec },
+        ] }],
+    }] }));
+    await activateUseGoodAIAccount(restoredAccount, guard);
+    const savedRestoredVideo = async () => (await readUseGoodAIAccount(restoredAccount)).channels[0].groups[0].models.find(({ name }) => name === relayNanoVideo);
+    const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    Object.defineProperty(globalThis, "window", { configurable: true, value: Object.assign(new EventTarget(), { requestIdleCallback: (run: () => void) => run() }) });
+    const beforeRefresh = catalogLoads;
+    try {
+        catalogNames = [connection.modelId, relayNanoVideo];
+        catalogSpecs = new Map();
+        unverifiedVideo = new Set([relayNanoVideo]);
+        await refreshUseGoodAIModels();
+        assert.equal((await savedRestoredVideo())?.capability, "video");
+        catalogSpecs = undefined;
+        catalogNames = [connection.modelId];
+        await refreshUseGoodAIModels();
+        assert.equal(catalogLoads, beforeRefresh + 2);
+        assert.equal((await savedRestoredVideo())?.capability, "video");
+        catalogNames = [connection.modelId, relayNanoVideo];
+        catalogSpecs = new Map([[connection.modelId, spec]]);
+        unverifiedVideo = undefined;
+        await refreshUseGoodAIModels();
+        assert.equal(catalogLoads, beforeRefresh + 3);
+        assert.equal((await readUseGoodAIAccount(restoredAccount)).selected.image?.modelId, relayNanoVideo);
+        assert.equal(useConfigStore.getState().config.imageModel, `${restoredId}::${relayNanoVideo}`);
+        const partialNano = "nano-banana-runway-new";
+        catalogNames = [partialNano];
+        catalogSpecs = new Map();
+        videoComplete = false;
+        await refreshUseGoodAIModels();
+        assert.equal(catalogLoads, beforeRefresh + 4);
+        assert.equal((await savedRestoredVideo())?.capability, "image");
+        const restored = await readUseGoodAIAccount(restoredAccount);
+        assert.equal(restored.channels[0].groups[0].models.find(({ name }) => name === partialNano)?.capability, "image");
+        useConfigStore.setState(({ config }) => ({ config: { ...config, imageModel: `${restoredId}::${connection.modelId}` } }));
+        showUseGoodAIChannels({ ...restored, selected: {} });
+        assert.equal(useConfigStore.getState().config.imageModel, `${restoredId}::${relayNanoVideo}`);
+        await updateUseGoodAIAccount(restoredAccount, guard, (account) => ({ ...account, selected: {} }));
+        useConfigStore.setState(({ config }) => ({ config: { ...config, channels: restored.channels, imageModel: "" } }));
+        showUseGoodAIChannels({ ...restored, selected: {} });
+        assert.equal(useConfigStore.getState().startupImageFallback, `${restoredId}::${relayNanoVideo}`);
+        catalogNames = [connection.modelId, partialNano];
+        catalogSpecs = new Map([[connection.modelId, spec]]);
+        videoComplete = true;
+        await refreshUseGoodAIModels();
+        assert.equal((await readUseGoodAIAccount(restoredAccount)).selected.image, undefined);
+        assert.equal(useConfigStore.getState().startupImageFallback, `${restoredId}::${partialNano}`);
+        const manual = createModelChannel({ id: "manual-image", name: "manual", baseUrl: "https://api.usegoodai.com", groups: [{
+            id: "manual-image", name: "manual", apiKey: "manual-key", models: [{ name: "gpt-image-2", capability: "image", scriptId: "openai-image" }],
+        }] });
+        useConfigStore.setState(({ config }) => ({ config: { ...config, channels: [...config.channels, manual], imageModel: `${restoredId}::${connection.modelId}` } }));
+        showUseGoodAIChannels({ ...restored, selected: { image: null } });
+        assert.equal(useConfigStore.getState().config.imageModel, "");
+        await updateChannels([{ ...manual, name: "renamed" }]);
+        assert.equal(useConfigStore.getState().config.imageModel, "");
+        showUseGoodAIChannels({ ...restored, selected: { image: null } });
+        assert.equal(useConfigStore.getState().config.imageModel, "");
+        await updateUseGoodAIAccount(restoredAccount, guard, (account) => ({ ...account, selected: { image: null } }));
+        savedChannels = [manual];
+        useConfigStore.setState({ blockAutomaticImage: false });
+        assert.equal(await readUseGoodAIHasImageSelection(), true);
+        Object.defineProperty(globalThis, "location", { configurable: true, value: new URL("https://canvas.example/") });
+        await loadChannelConfig(await readUseGoodAIHasImageSelection());
+        assert.equal(useConfigStore.getState().config.imageModel, "");
+    } finally {
+        if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
+        else Reflect.deleteProperty(globalThis, "window");
+        catalogSpecs = new Map([[model, spec], [existingNanoVideo, spec], [relayNanoVideo, spec]]);
+        unverifiedVideo = undefined;
+        videoComplete = true;
+        savedChannels = [];
+        catalogNames = [connection.modelId, model, existingNanoVideo, relayNanoVideo];
+    }
     await activateUseGoodAIAccount("1", guard);
-    assert.equal(await connectUseGoodAI(connection, guard), undefined);
+    assert.equal(await reconnect(), undefined);
+    videoComplete = false;
+    const validNames = catalogNames;
+    catalogNames = [connection.modelId, model];
+    assert.equal(await reconnect(), undefined);
+    assert.equal((await savedModel(model)).capability, "video");
+    catalogNames = validNames;
+    videoComplete = true;
     const imageScript = { ...builtinCallScripts.find((item) => item.id === "openai-image")!, id: "custom-image" };
-    useCallScriptStore.setState({ scripts: [imageScript], removedBuiltinIds: ["usegoodai-responses-image"] });
+    const videoScript = { ...builtinCallScripts.find((item) => item.id === "openai-video")!, id: "custom-video" };
+    useCallScriptStore.setState({ scripts: [imageScript, videoScript], removedBuiltinIds: ["usegoodai-responses-image"] });
     await selectUseGoodAIModelScript(managedId, { ...await savedModel(connection.modelId), scriptId: imageScript.id });
+    await selectUseGoodAIModelScript(managedId, { ...await savedModel(existingNanoVideo), scriptId: videoScript.id });
     assert.equal(await reconnect(), undefined);
     assert.equal((await savedModel(connection.modelId)).scriptId, imageScript.id);
     assert.equal((await savedModel(model)).scriptId, "usegoodai-video");
-    catalogSpecs = new Map();
+    assert.equal((await savedModel(relayNanoVideo)).scriptId, "usegoodai-video");
+    const guessedVideo = "nano-banana-pro-runway-preview";
+    catalogNames.push(guessedVideo);
+    catalogSpecs = undefined;
     assert.equal(await reconnect(), undefined);
+    assert.equal((await savedModel(guessedVideo)).capability, "image");
+    assert.equal((await savedModel(relayNanoVideo)).scriptId, "usegoodai-video");
+    assert.deepEqual((await savedModel(relayNanoVideo)).videoSpec, spec);
+    assert.equal((await savedModel(existingNanoVideo)).scriptId, videoScript.id);
+    assert.equal(await connectUseGoodAI({ ...connection, modelId: existingNanoVideo }, guard, await readUseGoodAISnapshot("1", "1", "image")), "NO_USABLE_MODELS");
+    assert.equal((await savedModel(existingNanoVideo)).capability, "video");
+    catalogSpecs = new Map();
+    catalogNames = ["a-video", ...catalogNames];
+    useCallScriptStore.setState({ removedBuiltinIds: ["openai-video"] });
+    useConfigStore.setState(({ config }) => ({ config: {
+        ...config, channels: config.channels.filter(({ id }) => id === managedId), videoModel: `${managedId}::${relayNanoVideo}`,
+    } }));
+    assert.equal(await connectUseGoodAI({ accountId: "1", groupId: "1", groupName: "test", apiKey: "new-key" }, guard, await readUseGoodAISnapshot("1", "1")), undefined);
+    assert.equal((await readUseGoodAIAccount("1")).channels[0].groups[0].apiKey, "new-key");
+    const rotatedConfig = useConfigStore.getState().config;
+    assert.equal(findGroupModel(rotatedConfig, rotatedConfig.videoModel)?.model?.name, model);
+    assert.equal(Boolean(getModelConfigIssue(rotatedConfig, rotatedConfig.videoModel)), false);
+    assert.equal(await reconnect(), undefined);
+    for (const name of [guessedVideo, existingNanoVideo, relayNanoVideo]) {
+        assert.deepEqual(await savedModel(name), { name, capability: "image", scriptId: "usegoodai-responses-image" });
+    }
     assert.equal((await savedModel(model)).scriptId, "grok-video-generations");
+    useCallScriptStore.setState({ removedBuiltinIds: [] });
+    catalogSpecs = undefined;
+    assert.equal(await connectUseGoodAI({ ...connection, modelId: guessedVideo }, guard, await readUseGoodAISnapshot("1", "1", "image")), undefined);
+    assert.equal((await savedModel(guessedVideo)).capability, "image");
+    const { modelId: _model, ...byPurpose } = connection;
+    catalogNames = [guessedVideo, model];
+    assert.equal(await connectUseGoodAI(byPurpose, guard, await readUseGoodAISnapshot("1", "1", "image")), undefined);
+    assert.equal((await readUseGoodAIAccount("1")).selected.image?.modelId, guessedVideo);
+    catalogNames = [connection.modelId, guessedVideo, model, existingNanoVideo, relayNanoVideo];
+    assert.equal(await reconnect(), undefined);
     for (const scriptId of ["grok2api-video", "seedance-video"]) {
         await selectUseGoodAIModelScript(managedId, { ...await savedModel(model), scriptId });
         catalogSpecs = new Map([[model, spec]]);
@@ -360,9 +494,21 @@ test("显式画图目标重连保留手选，隐藏默认不提前失败；视�
     await selectUseGoodAIModelScript(managedId, { ...await savedModel(model), scriptId: "seedance-video" });
     const textConnection = { ...connection, purpose: "text" as const, protocol: "responses" as const, modelId: "gpt-test" };
     catalogNames.push(textConnection.modelId);
+    catalogSpecs = new Map([[model, spec], [connection.modelId, spec]]);
+    useConfigStore.setState(({ config }) => ({ config: { ...config, imageModel: `${managedId}::${connection.modelId}` } }));
     assert.equal(await connectUseGoodAI(textConnection, guard, await readUseGoodAISnapshot("1", "1", "text")), undefined);
     assert.equal((await savedModel(textConnection.modelId)).scriptId, "openai-text");
     assert.equal((await savedModel(model)).scriptId, "seedance-video");
+    assert.equal((await readUseGoodAIAccount("1")).selected.image?.modelId, guessedVideo);
+    assert.equal(useConfigStore.getState().config.imageModel, `${managedId}::${guessedVideo}`);
+    catalogSpecs = new Map([[model, spec]]);
+    assert.equal(await reconnect(), undefined);
+    catalogSpecs = new Map([[model, spec], [connection.modelId, spec]]);
+    useConfigStore.setState(({ config }) => ({ config: { ...config, imageModel: `${managedId}::${connection.modelId}` } }));
+    assert.equal(await connectUseGoodAI({ accountId: "1", groupId: "1", groupName: "test", apiKey: "test-key" }, guard, await readUseGoodAISnapshot("1", "1")), undefined);
+    assert.equal((await savedModel(connection.modelId)).capability, "video");
+    assert.equal((await readUseGoodAIAccount("1")).selected.image?.modelId, guessedVideo);
+    assert.equal(useConfigStore.getState().config.imageModel, `${managedId}::${guessedVideo}`);
     useCallScriptStore.setState({ scripts: [], removedBuiltinIds: [] });
 });
 
@@ -403,6 +549,111 @@ test("受管新 Nano 使用可用兼容内置脚本，不接入被覆盖的旧�
         assert.equal(await connectUseGoodAI({ ...connection, accountId }, guard), undefined);
         assert.equal((await readUseGoodAIAccount(accountId)).channels[0].groups[0].models[0].scriptId, "usegoodai-responses-image");
     }
+});
+
+test("手工组的 Nano 改判后默认图和节点编辑不会自动使用另一组密钥", async (t) => {
+    const { prepareImageRequest } = await import("../src/services/api/image");
+    const previous = useConfigStore.getState().config;
+    t.after(() => useConfigStore.setState({ config: previous }));
+    const imageModel = { name: "gpt-image-2", capability: "image" as const, scriptId: "openai-image" };
+    const make = (id: string, models: import("@infinite-canvas/shared/channels").ChannelModel[]) => createModelChannel({
+        id, name: id, baseUrl: "https://api.usegoodai.com", groups: [{ id, name: id, apiKey: id, models }],
+    });
+    const before = make("group-a", [{ name: "nano-banana-2", capability: "image", scriptId: "usegoodai-responses-image" }]);
+    const other = make("group-b", [imageModel]);
+    const latest = make("group-a", [{ name: "nano-banana-2", capability: "video", scriptId: "usegoodai-video" }]);
+    const current = "group-a::nano-banana-2";
+    useConfigStore.setState({ config: { ...defaultConfig, imageModel: current, channels: [before, other] } });
+    await updateChannels([latest, other]);
+    showUseGoodAIChannels(await readUseGoodAIAccount("5"));
+    const config = useConfigStore.getState().config;
+    assert.equal(config.imageModel, current);
+    await assert.rejects(prepareImageRequest(config, "test"), { code: "MODEL_CONFIG_MISSING" });
+    assert.equal(resolveModelForCapability({ ...config, imageModel: "group-b::gpt-image-2" }, current, "image"), "");
+    const changedToText = make("group-a", [{ name: "nano-banana-2", capability: "text", scriptId: "openai-text" }]);
+    assert.equal(resolveModelForCapability({ ...config, imageModel: "group-b::gpt-image-2", channels: [changedToText, other] }, current, "image"), "");
+    const unrelatedVideo = make("video-b", [{ name: "grok-video-test", capability: "video", scriptId: "grok2api-video" }]);
+    useConfigStore.getState().updateConfig("videoModel", current);
+    await updateChannels([before, other, unrelatedVideo]);
+    assert.equal(useConfigStore.getState().config.videoModel, current);
+    await assert.rejects(prepareVideoGeneration(useConfigStore.getState().config, "test"), { code: "MODEL_CONFIG_MISSING" });
+    useConfigStore.getState().updateConfig("audioModel", current);
+    const unrelatedAudio = make("audio-b", [{ name: "muse-tts", capability: "audio", scriptId: "openai-audio" }]);
+    await updateChannels([before, other, unrelatedAudio]);
+    assert.equal(useConfigStore.getState().config.audioModel, current);
+    await updateChannels([make("group-a", [...latest.groups[0].models,
+        { name: "gemini-legacy", capability: "image", scriptId: "gemini-image" }, imageModel]), other]);
+    assert.equal(useConfigStore.getState().config.imageModel, "group-a::gpt-image-2");
+    const restored = await readUseGoodAIAccount("5");
+    showUseGoodAIChannels(restored);
+    assert.equal(useConfigStore.getState().config.imageModel, "group-a::gpt-image-2");
+    const managedA = "usegoodai-managed:5:2";
+    showUseGoodAIChannels({ ...restored, channels: [...restored.channels, make(managedA, before.groups[0].models)] });
+    useConfigStore.setState(({ config }) => ({ config: { ...config, imageModel: `${managedA}::nano-banana-2` } }));
+    const changed = { ...restored, channels: [...restored.channels, make(managedA, [...latest.groups[0].models, imageModel])] };
+    showUseGoodAIChannels(changed);
+    showUseGoodAIChannels(changed);
+    assert.equal(useConfigStore.getState().config.imageModel, `${managedA}::gpt-image-2`);
+    useConfigStore.setState(({ config }) => ({ config: { ...config, imageModel: `${managedA}::nano-banana-2` } }));
+    const removed = { ...restored, channels: [...restored.channels, make(managedA, [imageModel])] };
+    showUseGoodAIChannels({ ...removed, selected: { image: { channelId: managedA, modelId: "gpt-image-2.6-sunburst" } } });
+    assert.equal(useConfigStore.getState().config.imageModel, `${managedA}::gpt-image-2`);
+    await updateChannels([other, unrelatedAudio]);
+    showUseGoodAIChannels({ ...restored, channels: [...restored.channels, make(managedA, [imageModel,
+        { name: "nano-banana-voice", capability: "audio", scriptId: "openai-audio" }])] });
+    useConfigStore.getState().updateConfig("audioModel", `${managedA}::nano-banana-voice`);
+    showUseGoodAIChannels(removed);
+    assert.equal(useConfigStore.getState().config.audioModel, `${managedA}::nano-banana-voice`);
+    const noSavedGroup = { ...removed, selected: { image: null } };
+    showUseGoodAIChannels(noSavedGroup);
+    assert.equal(useConfigStore.getState().config.imageModel, `${managedA}::gpt-image-2`);
+    savedChannels = [other];
+    t.after(() => { savedChannels = []; });
+    await updateUseGoodAIAccount("5", guard, () => noSavedGroup);
+    await loadChannelConfig(await readUseGoodAIHasImageSelection());
+    showUseGoodAIChannels(noSavedGroup);
+    assert.equal(useConfigStore.getState().config.imageModel, `${managedA}::gpt-image-2`);
+    await updateUseGoodAIAccount("5", guard, () => restored);
+    useConfigStore.getState().updateConfig("imageModel", "");
+    await loadChannelConfig(await readUseGoodAIHasImageSelection());
+    assert.equal(useConfigStore.getState().config.imageModel, "");
+    showUseGoodAIChannels(restored);
+    const restoredImage = `${restored.selected.image!.channelId}::${restored.selected.image!.modelId}`;
+    assert.equal(useConfigStore.getState().config.imageModel, restoredImage);
+    useConfigStore.getState().updateConfig("imageModel", "");
+    await loadChannelConfig(true);
+    showUseGoodAIChannels({ ...restored, channels: [], selected: {} });
+    assert.equal(useConfigStore.getState().config.imageModel, "group-b::gpt-image-2");
+    useConfigStore.getState().updateConfig("quality", "high");
+    const savedDefault = () => [...preferences.values()].map((value) => JSON.parse(value)).find(({ state }) => state.config).state.config.imageModel;
+    assert.equal(savedDefault(), "");
+    savedChannels = [make("group-b", before.groups[0].models)];
+    useConfigStore.getState().updateConfig("imageModel", "");
+    await loadChannelConfig(false);
+    assert.equal(useConfigStore.getState().config.imageModel, "group-b::nano-banana-2");
+    await updateChannels([make("group-b", [...latest.groups[0].models, imageModel])]);
+    assert.equal(useConfigStore.getState().config.imageModel, "group-b::gpt-image-2");
+    assert.equal(savedDefault(), "");
+    savedChannels = [other];
+    showUseGoodAIChannels(restored);
+    assert.equal(useConfigStore.getState().config.imageModel, restoredImage);
+    useConfigStore.getState().updateConfig("imageModel", "");
+    await loadChannelConfig(false);
+    assert.equal(useConfigStore.getState().config.imageModel, "group-b::gpt-image-2");
+    showUseGoodAIChannels(restored);
+    assert.equal(useConfigStore.getState().config.imageModel, restoredImage);
+    const invalid = { ...restored, channels: [make(restored.selected.image!.channelId, [
+        { name: "nano-banana-different", capability: "image", scriptId: "deleted-script" }, ...restored.channels[0].groups[0].models,
+    ])] };
+    useConfigStore.getState().updateConfig("imageModel", `${restored.selected.image!.channelId}::nano-banana-different`);
+    showUseGoodAIChannels(invalid);
+    assert.equal(useConfigStore.getState().config.imageModel, restoredImage);
+    useConfigStore.getState().updateConfig("imageModel", "group-b::gpt-image-2");
+    showUseGoodAIChannels(restored, { replaceImage: true });
+    const explicit = useConfigStore.getState().config.imageModel;
+    assert.notEqual(explicit, "group-b::gpt-image-2");
+    await useConfigStore.persist.rehydrate();
+    assert.equal(useConfigStore.getState().config.imageModel, explicit);
 });
 
 test("显式 Responses 文本接入拒绝被覆盖的强制脚本，不写入渠道", async (t) => {

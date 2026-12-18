@@ -23,6 +23,8 @@ export const videoRelaySpecSchema = z.object({
     }).passthrough()),
 }).passthrough();
 export type VideoRelaySpec = z.infer<typeof videoRelaySpecSchema>;
+export type OnVideoModelList = (models: ReadonlyMap<string, VideoRelaySpec> | undefined, unverified?: ReadonlySet<string>, complete?: boolean) => void;
+export const channelModelListSchema = z.object({ names: z.array(z.string()), video: z.array(z.tuple([z.string(), videoRelaySpecSchema])).optional(), unverifiedVideo: z.array(z.string()).optional(), videoComplete: z.boolean().optional() });
 
 export type ChannelModel = {
     name: string;

@@ -175,7 +175,9 @@ export function readImageSizeIntent(size: string, intent?: ImageSizeIntent | nul
 
 
 export function fixedImageSize(size: string, intent: ImageSizeIntent | null | undefined, ratio: string) {
-    const selected = readImageSizeIntent(size, intent)?.scale ?? inferMediaScale(size);
+    const explicit = readImageSizeIntent(size, intent);
+    const selected = explicit?.scale ?? inferMediaScale(size);
     const scale = selected === "auto" ? "2k" : selected;
-    return { size: computeMediaSize(scale, ratio), imageSizeIntent: { scale, ratio } };
+    return { size: computeMediaSize(scale, ratio), imageSizeIntent: { scale, ratio },
+        fixedImagePixelRatio: intent === null && parsePixelSize(size) ? ratio : undefined };
 }

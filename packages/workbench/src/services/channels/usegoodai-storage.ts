@@ -89,6 +89,16 @@ export function openUseGoodAIAccount(requestedId?: string, guard?: AccountGuard)
     });
 }
 
+export function readUseGoodAIHasImageSelection() {
+    return browserStorageTransaction([channelStore], "readonly", async (tx) => {
+        const store = tx.objectStore(channelStore);
+        const id = await readIDBRequest<string | undefined>(store.get(activeKey));
+        if (!id) return false;
+        const account = await readIDBRequest<UseGoodAIAccount | undefined>(store.get(accountKey(id)));
+        return account?.selected.image !== undefined;
+    });
+}
+
 export function readUseGoodAIAccount(id: string) {
     return browserStorageTransaction([channelStore], "readonly", async (tx) => {
         const result = await readIDBRequest<UseGoodAIAccount | undefined>(tx.objectStore(channelStore).get(accountKey(id)));

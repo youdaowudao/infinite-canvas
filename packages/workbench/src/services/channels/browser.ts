@@ -24,6 +24,6 @@ export function createBrowserChannels(): ChannelAdapter {
             });
             return [...manual, ...channels.filter((item) => isUseGoodAIManagedId(item.id))];
         },
-        listModels: (_channel, group, format, signal, onVideoModels, requireValidList) => fetchChannelModels(USEGOODAI_API_URL, group.apiKey, format, useGoodAIModelRequestUrl, signal, onVideoModels, requireValidList),
+        listModels: (_channel, group, format, signal, onVideoModels, allowPartial) => fetchChannelModels(USEGOODAI_API_URL, group.apiKey, format, useGoodAIModelRequestUrl, signal, onVideoModels, allowPartial),
     };
 }

@@ -21,7 +21,8 @@ Object.defineProperty(globalThis, "location", { value: new URL("https://canvas.e
 Object.defineProperty(globalThis, "localStorage", { value: { getItem: (key: string) => local.get(key) ?? null, setItem: (key: string, value: string) => local.set(key, value), removeItem: (key: string) => local.delete(key) }, configurable: true });
 const channel = { id: "manual", name: "test", baseUrl: "https://api.usegoodai.com", groups: [{ id: "group", name: "g", apiKey: "fake", models: [
     { name: "nano-banana-2", capability: "image" as const, scriptId: "gemini-image" },
-    { name: "nano-banana-pro", capability: "image" as const },
+    { name: "nano-banana-future", capability: "image" as const },
+    { name: "nano-banana-pro", capability: "image" as const, scriptId: "openai-image" },
 ] }] };
 let saved = [channel];
 initializeChannels({ load: async () => saved, save: async (value) => { saved = value as typeof saved; return value; }, listModels: async () => [] });
@@ -37,7 +38,8 @@ test("装载先等脚本目录，较早返回的渠道不覆盖同 ID 自定义�
     resolveScripts(JSON.stringify({ version: 1, state: { scripts: [custom], pluginScripts: [], removedBuiltinIds: [] } }));
     await loading;
     assert.equal(useConfigStore.getState().config.channels[0].groups[0].models[0].scriptId, custom.id);
-    assert.equal(useConfigStore.getState().config.channels[0].groups[0].models[1].scriptId, "usegoodai-responses-image");
+    assert.equal(useConfigStore.getState().config.channels[0].groups[0].models[1].scriptId, custom.id);
+    assert.equal(useConfigStore.getState().config.channels[0].groups[0].models[2].scriptId, "usegoodai-responses-image");
 });
 
 test("配置备份导入使用本次脚本来源，不先改写 Nano 的自定义绑定", async () => {
@@ -48,7 +50,8 @@ test("配置备份导入使用本次脚本来源，不先改写 Nano 的自定�
         promptSources: { sources: [], schedule: { intervalMinutes: 0, lastFetchedAt: "" } } };
     await importAppConfig(new File([JSON.stringify(backup)], "config.json"));
     assert.equal(saved[0].groups[0].models[0].scriptId, custom.id);
-    assert.equal(saved[0].groups[0].models[1].scriptId, "usegoodai-responses-image");
+    assert.equal(saved[0].groups[0].models[1].scriptId, custom.id);
+    assert.equal(saved[0].groups[0].models[2].scriptId, "usegoodai-responses-image");
     assert.equal(useConfigStore.getState().config.channels[0].groups[0].models[0].scriptId, custom.id);
     assert.equal(useCallScriptStore.getState().scripts[0].source, custom.source);
 });

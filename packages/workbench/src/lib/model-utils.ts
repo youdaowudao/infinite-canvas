@@ -37,7 +37,7 @@ export function detectChannelModel(name: string) {
     return { name, capability, scriptId: defaultCallScriptId(name, capability) };
 }
 
-const nanoBananaModels = new Set(["nano-banana-2", "nano-banana-2.1", "nano-banana-pro"]);
+export const isNanoBananaModel = (name: string) => /^nano-banana-.+/i.test(name.trim());
 const incompatibleNanoScripts = new Set(["gemini-image", "openai-image", "openai-chat-image", "openai-responses-image", "grok-image", "agnes-image"]);
 
 /** 只修正已确认不匹配的本站内置选择，其他脚本 ID 保留。 */
@@ -45,9 +45,7 @@ export function normalizeUseGoodAIModel(model: ChannelModel, customScripts: read
     if (customScripts.some((script) => script.id === model.scriptId)) return model;
     const assign = (scriptId: string) => customScripts.some((script) => script.id === scriptId) ? model : { ...model, scriptId };
     if (model.capability === "image") {
-        if (nanoBananaModels.has(model.name) && (!model.scriptId || incompatibleNanoScripts.has(model.scriptId))) {
-            return assign("usegoodai-responses-image");
-        }
+        if (isNanoBananaModel(model.name)) return normalizeUseGoodAINanoModel(model, customScripts);
         const name = model.name.trim().toLowerCase();
         if (name.startsWith("gemini-") && (name.endsWith("-image") || name.includes("-image-")) &&
             (!model.scriptId || model.scriptId === "gemini-image")) {
@@ -58,12 +56,19 @@ export function normalizeUseGoodAIModel(model: ChannelModel, customScripts: read
         ? assign("openai-audio") : model;
 }
 
+export function normalizeUseGoodAINanoModel(model: ChannelModel, customScripts: readonly Pick<CallScript, "id">[]): ChannelModel {
+    if (model.capability !== "image" || !isNanoBananaModel(model.name) || model.scriptId && !incompatibleNanoScripts.has(model.scriptId)) return model;
+    const current = model.scriptId ?? defaultCallScriptId(model.name, model.capability);
+    if (customScripts.some((script) => script.id === current || script.id === "usegoodai-responses-image")) return model;
+    return { ...model, scriptId: "usegoodai-responses-image" };
+}
+
 const unsupportedUseGoodAIScripts = new Set(["gemini-image", "gemini-text", "gemini-video", "anthropic-text", "wan-video", "kling-video", "hailuo-video", "vidu-video", "agnes-video"]);
 
 /** 同一规则供主站选择器和新建调用使用；自定义源码及未知脚本不按品牌拦截。 */
 export function useGoodAIScriptIssue(model: string, script: Pick<CallScript, "id" | "source"> | undefined, builtin = true) {
     if (!builtin || !script || !builtinCallScripts.some((item) => item.id === script.id && item.source === script.source)) return;
-    if (unsupportedUseGoodAIScripts.has(script.id) || (nanoBananaModels.has(model) && incompatibleNanoScripts.has(script.id))) {
+    if (unsupportedUseGoodAIScripts.has(script.id) || (isNanoBananaModel(model) && incompatibleNanoScripts.has(script.id))) {
         return "此内置调用方式不适用于本站当前接口，请在渠道设置中选择兼容的调用方式。";
     }
 }
@@ -78,12 +83,23 @@ export function defaultUseGoodAIScriptId(name: string, capability: ModelCapabili
 
 /** 仅将目录明确声明的通用视频模型匹配至主站 JSON 协议。 */
 export function detectUseGoodAIModel(name: string, videoModels?: ReadonlyMap<string, VideoRelaySpec>, customScripts: readonly Pick<CallScript, "id">[] = []) {
-    const detected = detectChannelModel(name);
+    const capability = isNanoBananaModel(name) ? "image" : guessCapability(name);
     const available = (id: string) => customScripts.some((script) => script.id === id) ? "" : id;
-    const model = { ...detected, scriptId: defaultUseGoodAIScriptId(name, detected.capability, customScripts) };
+    const model = { name, capability, scriptId: defaultUseGoodAIScriptId(name, capability, customScripts) };
     const videoSpec = videoModels?.get(name);
     return videoSpec
         ? { name, capability: "video" as const, scriptId: customScripts.some((script) => script.id === "usegoodai-video") ? available(defaultCallScriptId(name, "video")) : "usegoodai-video", videoSpec } : model;
+}
+
+/** 完整本站目录决定 Nano 的图片/视频用途；没有完整目录时保留既有绑定。 */
+export function refreshUseGoodAINanoPurpose(model: ChannelModel, videoModels: ReadonlyMap<string, VideoRelaySpec> | undefined, customScripts: readonly Pick<CallScript, "id">[], local = false): ChannelModel {
+    if (!videoModels || !isNanoBananaModel(model.name)) return model;
+    const video = videoModels.has(model.name);
+    if (model.capability === (video ? "video" : "image")) return model;
+    const { videoSpec: _previous, ...previous } = model;
+    return local && video
+        ? { ...previous, capability: "video", scriptId: defaultCallScriptId(model.name, "video") }
+        : { ...previous, ...detectUseGoodAIModel(model.name, videoModels, customScripts) };
 }
 
 /** 手工目录刷新单独更新规格，不能借默认 ID 覆盖用户或插件的源码。 */

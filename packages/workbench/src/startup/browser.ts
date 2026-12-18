@@ -23,7 +23,8 @@ export async function startBrowser(beforeWorkbench: () => Promise<void>, onStora
     const { createBrowserChannels } = await import("../services/channels/browser");
     initializeChannels(createBrowserChannels());
     const { loadChannelConfig } = await import("../stores/use-config-store");
-    await loadChannelConfig();
+    const { readUseGoodAIHasImageSelection } = await import("../services/channels/usegoodai-storage");
+    await loadChannelConfig(await readUseGoodAIHasImageSelection());
     // 部分工作台模块在导入时开始读取作品与素材。
     await beforeWorkbench();
     const { createBrowserModels } = await import("../services/api/models/browser");
