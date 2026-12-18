@@ -62,6 +62,7 @@ export function ImageContent({ ctx }: CanvasNodeContentProps) {
     const primaryImageId = node.metadata?.primaryImageId || images[0]?.id;
     const primaryImage = images.find((image) => image.id === primaryImageId);
     const primarySource = hasImage ? previewUrlFor(resource.storageKey) : undefined;
+    const queryPrimary = canQueryImageSlot(node, primaryImageId);
 
     let content;
     if (!isBatchRoot && node.metadata?.status === "loading") content = (
@@ -70,11 +71,11 @@ export function ImageContent({ ctx }: CanvasNodeContentProps) {
             <span className="text-[10px] tracking-[0.2em]">生成中</span>
         </div>
     );
-    else if (!isBatchRoot && node.metadata?.status === "error") content = (
+    else if (!isBatchRoot && (node.metadata?.status === "error" || queryPrimary && !hasImage)) content = (
         <div className="flex max-w-[260px] flex-col items-center gap-3 px-5 text-center">
-            <div className="text-xs leading-5 text-red-300">{node.metadata.errorDetails || "生成失败"}</div>
+            <div className="text-xs leading-5" style={{ color: theme.node.text }}>{node.metadata?.errorDetails || (queryPrimary ? "查询已暂停" : "生成失败")}</div>
             <button type="button" className="inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition hover:scale-[1.02]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }} onClick={(event) => { event.stopPropagation(); onRetryBatchImage(); }} onMouseDown={(event) => event.stopPropagation()}>
-                <RefreshCw className="size-3.5" />{node.metadata.tasks?.length ? "查询原任务" : "重试"}
+                <RefreshCw className="size-3.5" />{queryPrimary ? "查询原任务" : "重试"}
             </button>
         </div>
     );
@@ -101,10 +102,10 @@ export function ImageContent({ ctx }: CanvasNodeContentProps) {
                         className={`pointer-events-none block h-full w-full select-none ${node.metadata?.freeResize ? "object-fill" : "object-contain"}`}
                     />
                 ) : hasImage ? <div className="grid size-full place-items-center" title="双击查看图片"><ImageIcon className="size-6 opacity-40" /></div> : (
-                    <ImageSlotStatus image={primaryImage} />
+                    <ImageSlotStatus image={primaryImage} canQuery={queryPrimary} />
                 )}
             </div>
-            {primaryImage?.status === "error" ? <BatchImageFailureActions placement="left" onRetry={() => onRetryBatchImage(primaryImage.id)} onDelete={() => onDeleteBatchImage(primaryImage.id)} /> : null}
+            {primaryImage && (primaryImage.status === "error" || queryPrimary) ? <BatchImageFailureActions placement="left" canQuery={queryPrimary} onRetry={() => onRetryBatchImage(primaryImage.id)} onDelete={() => onDeleteBatchImage(primaryImage.id)} /> : null}
             {primaryImage && hasImage ? (
                 <button type="button" className="pointer-events-none absolute left-2.5 top-2.5 z-30 flex h-8 items-center gap-1 rounded-lg border px-2 text-[10px] font-medium opacity-0 shadow-[0_6px_18px_rgba(15,23,42,.16)] backdrop-blur-md transition hover:scale-[1.02] group-hover/node:pointer-events-auto group-hover/node:opacity-100" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }} title="下载" onClick={(event) => (event.stopPropagation(), onDownloadBatchImage(primaryImage.id))}>
                     <Download className="size-3" />
@@ -153,6 +154,7 @@ function ExpandedImageCard({ node, image, index, scope, onView, onSetPrimary, on
     const x = column * (node.width + 18);
     const y = (row - rows + 1) * (node.height + 18);
     const source = hasImage ? previewUrlFor(resource.storageKey) : undefined;
+    const canQuery = canQueryImageSlot(node, image.id);
 
     return (
         <div
@@ -177,7 +179,7 @@ function ExpandedImageCard({ node, image, index, scope, onView, onSetPrimary, on
                 onView();
             }}
         >
-            {source && source !== failedPreview ? <img src={source} alt={node.title} draggable={false} onError={() => setFailedPreview(source)} className="pointer-events-none h-full w-full select-none object-contain" /> : hasImage ? <div className="grid size-full place-items-center" title="双击查看图片"><ImageIcon className="size-6 opacity-40" /></div> : <ImageSlotStatus image={image} />}
+            {source && source !== failedPreview ? <img src={source} alt={node.title} draggable={false} onError={() => setFailedPreview(source)} className="pointer-events-none h-full w-full select-none object-contain" /> : hasImage ? <div className="grid size-full place-items-center" title="双击查看图片"><ImageIcon className="size-6 opacity-40" /></div> : <ImageSlotStatus image={image} canQuery={canQuery} />}
             {hasImage ? (
                 <div className="pointer-events-none absolute inset-x-2 top-2 flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover/node:pointer-events-auto group-hover/node:opacity-100">
                     <button type="button" className="flex h-8 min-w-0 flex-1 items-center justify-center gap-1 rounded-lg border px-1.5 text-[10px] font-medium shadow-[0_6px_18px_rgba(15,23,42,.16)] backdrop-blur-md transition hover:scale-[1.02]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.toolbar.activeText }} title="下载" onClick={(event) => (event.stopPropagation(), onDownload())}>
@@ -194,19 +196,26 @@ function ExpandedImageCard({ node, image, index, scope, onView, onSetPrimary, on
                     </button>
                 </div>
             ) : null}
-            {image.status === "error" ? <BatchImageFailureActions placement="right" onRetry={onRetry} onDelete={onDelete} /> : null}
+            {image.status === "error" || canQuery ? <BatchImageFailureActions placement="right" canQuery={canQuery} onRetry={onRetry} onDelete={onDelete} /> : null}
         </div>
     );
 }
 
-function BatchImageFailureActions({ placement, onRetry, onDelete }: { placement: "left" | "right"; onRetry: () => void; onDelete: () => void }) {
+function canQueryImageSlot(node: ReadonlyCanvasNode, slotId?: string) {
+    const meta = node.metadata;
+    if (!meta || meta.status === "loading") return false;
+    return Boolean(meta.webImageTasks?.some((binding) => binding.slotId === slotId || binding.slotId === undefined) ||
+        meta.tasks?.some((binding) => binding.slotId === slotId || binding.slotId === undefined));
+}
+
+function BatchImageFailureActions({ placement, canQuery, onRetry, onDelete }: { placement: "left" | "right"; canQuery: boolean; onRetry: () => void; onDelete: () => void }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
 
     return (
         <div className={`absolute top-3 z-30 flex items-center gap-1.5 ${placement === "left" ? "left-3" : "right-3"}`}>
             <button type="button" className="flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium shadow-sm transition hover:scale-[1.02]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }} onClick={(event) => (event.stopPropagation(), onRetry())}>
                 <RefreshCw className="size-3.5" />
-                重试
+                {canQuery ? "查询原任务" : "重试"}
             </button>
             <button type="button" className="grid size-8 place-items-center rounded-lg border shadow-sm transition hover:scale-[1.02]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }} onClick={(event) => (event.stopPropagation(), onDelete())} aria-label="删除" title="删除">
                 <Trash2 className="size-3.5" />
@@ -215,13 +224,13 @@ function BatchImageFailureActions({ placement, onRetry, onDelete }: { placement:
     );
 }
 
-function ImageSlotStatus({ image }: { image?: ImageSlot }) {
+function ImageSlotStatus({ image, canQuery }: { image?: ImageSlot; canQuery?: boolean }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
 
-    const failed = image?.status === "error";
+    const failed = image?.status === "error" || canQuery;
     return (
         <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center" style={{ background: theme.node.fill, color: failed ? theme.node.text : theme.node.activeStroke }}>
-            {failed ? <span className="text-xs leading-5">{image.errorDetails || "生成失败"}</span> : <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />}
+            {failed ? <span className="text-xs leading-5">{image?.errorDetails || (canQuery ? "查询已暂停" : "生成失败")}</span> : <div className="size-10 animate-spin rounded-full border-2" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />}
             {!failed ? <span className="text-[10px] tracking-[0.2em]">生成中</span> : null}
         </div>
     );

@@ -153,7 +153,9 @@ export function useCanvasTasks(session: CanvasSession, cancel: (signal: AbortSig
     }
 
     function publishFailure(item: LiveTask, signal: AbortSignal, error: unknown, keep: boolean) {
-        publish(item, signal, { status: "error", errorDetails: error instanceof ModelExecutionError ? error.message : "暂时无法读取生成结果，请重新打开画布。" }, keep);
+        publish(item, signal, { status: "error", errorDetails: error instanceof ModelExecutionError ? error.message : "暂时无法读取生成结果，请重新打开画布。",
+            ...(error instanceof ModelExecutionError && error.code === "MODEL_RESULT_UNCERTAIN" && { imageResultUncertain: true }),
+        }, keep);
         return false;
     }
 
@@ -163,7 +165,7 @@ export function useCanvasTasks(session: CanvasSession, cancel: (signal: AbortSig
         let result: CanvasNodeMetadata;
         try { result = await resultMetadata(session, snapshot, signal); }
         catch (error) { return publishFailure(item, signal, error, true); }
-        publish(item, signal, { ...result, status: "success", errorDetails: undefined }, false, snapshot.action);
+        publish(item, signal, { ...result, status: "success", errorDetails: undefined, ...(snapshot.action === "image" && { imageResultUncertain: undefined }) }, false, snapshot.action);
         return true;
     }
 
@@ -262,6 +264,11 @@ export function useCanvasTasks(session: CanvasSession, cancel: (signal: AbortSig
                         changed = true;
                         return false;
                     }
+                }
+                if (item.nodeType === CanvasNodeType.Image && binding.slotId !== undefined) {
+                    publish(item, stopping, { status: "error", errorDetails: "请求已取消", imageResultUncertain: undefined }, false);
+                    changed = true;
+                    return false;
                 }
                 forget(item);
                 (item.history ?? session.generationEntry(item.owner))?.local.delete(binding.taskId);

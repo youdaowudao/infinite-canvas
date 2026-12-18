@@ -1,7 +1,7 @@
 import { readGenerationCount } from "../generation-options";
 import { defaultConfig, defaultVideoReferenceMode, resolveModelForCapability, type AiConfig } from "@workbench/stores/use-config-store";
 import { PluginError } from "@infinite-canvas/shared/plugins";
-import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
+import { ModelExecutionError, modelErrorMessages } from "@infinite-canvas/shared/model-http";
 
 import { canvasMediaReferences } from "@workbench/lib/canvas/canvas-node-factory";
 import { hasNodeMedia } from "@workbench/lib/media-source";
@@ -9,7 +9,7 @@ import type { CanvasNodeGenerationMode } from "@workbench/components/canvas/canv
 import type { ImageAngleParams, ReadonlyCanvasNode } from "@infinite-canvas/plugin-sdk";
 import type { ReferenceImage } from "@workbench/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@workbench/types/media";
-import { CanvasNodeType, isCanvasTaskBinding, isWebVideoTaskOwner, type CanvasMediaReference, type CanvasNodeData } from "@infinite-canvas/shared/canvas/schema/canvas";
+import { CanvasNodeType, isCanvasTaskBinding, isWebImageTaskOwner, isWebVideoTaskOwner, type CanvasMediaReference, type CanvasNodeData, type CanvasWebImageTask } from "@infinite-canvas/shared/canvas/schema/canvas";
 import { readNodeResource } from "@workbench/lib/canvas/node-registry";
 import type { ScopeBinding } from "@infinite-canvas/plugin-sdk/runtime";
 
@@ -94,17 +94,19 @@ export function resetWebVideoSubmission(node: CanvasNodeData): CanvasNodeData {
     return { ...node, metadata };
 }
 
-export function settleMissingSourceTasks(nodes: CanvasNodeData[], targetId?: string) {
+export function settleMissingSourceTasks(nodes: CanvasNodeData[], targetId?: string, isObserving?: (binding: CanvasWebImageTask) => boolean) {
     const ids = new Set(nodes.map((node) => node.id));
     return nodes.map<CanvasNodeData>((node) => {
         const meta = node.metadata;
         if (!meta || targetId !== undefined && node.id !== targetId) return node;
         const missing = meta.tasks?.filter(({ sourceId }) => !ids.has(sourceId)) ?? [];
         const videoMissing = !!meta.webVideoTask && !ids.has(meta.webVideoTask.sourceId);
-        if (!missing.length && !videoMissing) return node;
+        const imageMissing = meta.webImageTasks?.filter(({ sourceId }) => !ids.has(sourceId)) ?? [];
+        if (!missing.length && !videoMissing && !imageMissing.length) return node;
         const errorDetails = "生成来源节点已移除，恢复后可查询原任务。";
-        const stillObserved = meta.tasks?.some(({ sourceId }) => ids.has(sourceId)) ?? false;
-        const slots = new Set(missing.map(({ slotId }) => slotId));
+        const stillObserved = meta.tasks?.some(({ sourceId }) => ids.has(sourceId)) ||
+            meta.webImageTasks?.some((binding) => !binding.paused && ids.has(binding.sourceId) && (!isObserving || isObserving(binding)));
+        const slots = new Set([...missing, ...imageMissing].map(({ slotId }) => slotId));
         const mark = <T extends { id: string; status: string }>(slot: T) => slots.has(slot.id) && slot.status === "loading"
             ? { ...slot, status: "error" as const, errorDetails } : slot;
         const failed = meta.status === "loading" && !stillObserved;
@@ -118,16 +120,44 @@ export function settleMissingSourceTasks(nodes: CanvasNodeData[], targetId?: str
 }
 
 export function resetInterruptedGeneration(nodes: CanvasNodeData[], projectId: string, localMode: boolean) {
-    const current = nodes.map((original) => {
-        const node = resetWebVideoSubmission(original);
+    const current = nodes.map<CanvasNodeData>((original) => {
+        let node = resetWebVideoSubmission(original);
+        const meta = node.metadata;
+        if (meta?.imageSubmissionId || meta?.webImageTasks?.length || meta?.images?.some((slot) => slot.imageSubmissionId)) {
+            const webImageTasks = meta.webImageTasks?.filter((binding) => !localMode && isWebImageTaskOwner(projectId, node, binding));
+            const images = meta.images?.map((slot) => {
+                const binding = webImageTasks?.find((item) => item.slotId === slot.id);
+                if (binding) return { ...slot, status: binding.paused ? "idle" as const : "loading" as const };
+                if (slot.imageSubmissionId) return { ...slot, imageSubmissionId: undefined, imageResultUncertain: true, status: "error" as const, errorDetails: modelErrorMessages.MODEL_RESULT_UNCERTAIN };
+                return slot.status === "loading" ? { ...slot, status: "error" as const, errorDetails: "页面刷新后生成已中断，请重新生成。" } : slot;
+            });
+            const own = webImageTasks?.find((binding) => binding.slotId === undefined);
+            const uncertain = !own && !!meta.imageSubmissionId;
+            const status = own ? own.paused ? "idle" : "loading" : images?.some((slot) => slot.status === "loading") ? "loading"
+                : uncertain ? "error" : images?.some((slot) => slot.status === "success") ? "success" : images?.some((slot) => slot.status === "error") ? "error" : "idle";
+            node = { ...node, metadata: { ...meta, images, webImageTasks, status, imageSubmissionId: undefined,
+                imageResultUncertain: uncertain || meta.imageResultUncertain, errorDetails: uncertain ? modelErrorMessages.MODEL_RESULT_UNCERTAIN : status === "error" ? images?.find((slot) => slot.errorDetails)?.errorDetails : undefined } };
+        }
         const tasks = node.metadata?.tasks;
         if (!tasks?.length) return node;
         const owned = tasks.filter((task) => localMode && isCanvasTaskBinding(projectId, node, task));
+        const images = node.metadata?.images;
+        const unsubmitted = localMode && node.type === CanvasNodeType.Image && owned.length && images?.some((slot) =>
+            slot.status === "loading" && !owned.some((binding) => binding.slotId === slot.id));
+        if (unsubmitted) return { ...node, metadata: { ...node.metadata, tasks: owned, images: images?.map((slot) =>
+            slot.status === "loading" && !owned.some((binding) => binding.slotId === slot.id)
+                ? { ...slot, status: "error", errorDetails: "页面刷新后生成已中断，请重新生成。" } : slot),
+        } };
         return owned.length === tasks.length ? node : { ...node, metadata: { ...node.metadata, tasks: owned } };
     });
     const activeNodes = new Set<string>();
     for (const node of current) {
         for (const binding of node.metadata?.tasks ?? []) {
+            activeNodes.add(node.id);
+            activeNodes.add(binding.sourceId);
+        }
+        for (const binding of node.metadata?.webImageTasks ?? []) {
+            if (binding.paused) continue;
             activeNodes.add(node.id);
             activeNodes.add(binding.sourceId);
         }

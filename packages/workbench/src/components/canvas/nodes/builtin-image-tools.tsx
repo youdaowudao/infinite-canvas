@@ -11,7 +11,12 @@ export function registerBuiltinImageTools() {
     const tools: Array<[string, NodeToolContribution["resolve"]]> = [
         ["info", (ctx) => ({ title: "查看节点信息", label: "信息", icon: <Info className="size-4" />, run: () => hostActions.nodeOpenInfo({ nodeId: ctx.node.id }) })],
         ["delete", (ctx) => ({ title: "移除节点", label: "删除", icon: <Trash2 className="size-4" />, danger: true, run: runNodeCommand(ctx, canvasApply, { ops: [{ type: "delete_node", ids: [ctx.node.id] }] }) })],
-        ["retry", (ctx) => ctx.node.metadata?.status === "error" ? { title: "重新生成", label: "重试", icon: <RefreshCw className="size-4" />, run: runNodeCommand(ctx, nodeRetry, { nodeId: ctx.node.id }) } : null],
+        ["retry", (ctx) => {
+            const meta = ctx.node.metadata;
+            const query = meta?.status !== "loading" && Boolean(meta?.webImageTasks?.length || meta?.tasks?.length);
+            if (!query && meta?.status !== "error") return null;
+            return { title: query ? "查询原任务" : "重新生成", label: query ? "查询原任务" : "重试", icon: <RefreshCw className="size-4" />, run: runNodeCommand(ctx, nodeRetry, { nodeId: ctx.node.id }) };
+        }],
         ["save-asset", (ctx) => readNodeResource(ctx.node, "render", ctx.scope)?.kind === "image" ? { title: "加入我的资产", label: "存资产", icon: <FolderPlus className="size-4" />, run: () => hostActions.nodeSaveAsset({ nodeId: ctx.node.id }) } : null],
         ["download", (ctx) => readNodeResource(ctx.node, "render", ctx.scope)?.kind === "image" ? { title: "下载图片", label: "下载", icon: <Download className="size-4" />, run: () => hostActions.nodeDownloadResource({ nodeId: ctx.node.id }) } : null],
         ["copy-prompt", (ctx) => readNodeResource(ctx.node, "render", ctx.scope)?.kind === "image" ? { title: "复制生成该图片的提示词", label: "复制提示词", icon: <Copy className="size-4" />, run: () => hostActions.nodeCopyPrompt({ nodeId: ctx.node.id }) } : null],

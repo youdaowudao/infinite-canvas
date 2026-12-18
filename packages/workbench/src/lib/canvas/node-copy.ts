@@ -6,8 +6,8 @@ export function cloneNodeForCopy(node: ReadonlyCanvasNode): CanvasNodeData {
     const original = node as CanvasNodeData;
     const metadata = original.metadata;
     if (!metadata) return original;
-    const hasTask = "tasks" in metadata || "webVideoSubmissionId" in metadata || "webVideoSubmissionUncertain" in metadata || "webVideoUpload" in metadata || "webVideoTask" in metadata;
-    const loadingImages = metadata.images?.some((image) => image.status === "loading");
+    const hasTask = "tasks" in metadata || "webVideoSubmissionId" in metadata || "webVideoSubmissionUncertain" in metadata || "webVideoUpload" in metadata || "webVideoTask" in metadata || "webImageTasks" in metadata || "imageSubmissionId" in metadata || "imageResultUncertain" in metadata;
+    const loadingImages = metadata.images?.some((image) => image.status === "loading" || image.imageSubmissionId || image.imageResultUncertain);
     const loadingTexts = metadata.texts?.some((text) => text.status === "loading");
     if (!hasTask && metadata.status !== "loading" && !loadingImages && !loadingTexts) return original;
 
@@ -17,11 +17,18 @@ export function cloneNodeForCopy(node: ReadonlyCanvasNode): CanvasNodeData {
     delete next.webVideoSubmissionUncertain;
     delete next.webVideoUpload;
     delete next.webVideoTask;
+    delete next.webImageTasks;
+    delete next.imageSubmissionId;
+    delete next.imageResultUncertain;
     if (loadingImages) next.images = metadata.images!.map((image) => {
-        if (image.status !== "loading") return image;
+        if (image.status !== "loading" && !image.imageSubmissionId && !image.imageResultUncertain) return image;
         const slot = { ...image };
-        slot.status = slot.storageKey || slot.content ? "success" : "idle";
-        delete slot.errorDetails;
+        if (slot.status === "loading") {
+            slot.status = slot.storageKey || slot.content ? "success" : "idle";
+            delete slot.errorDetails;
+        }
+        delete slot.imageSubmissionId;
+        delete slot.imageResultUncertain;
         return slot;
     });
     if (loadingTexts) next.texts = metadata.texts!.map((text) => {

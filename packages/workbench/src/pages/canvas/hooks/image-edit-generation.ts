@@ -7,7 +7,7 @@ import { getPluginErrorMessage, PluginError } from "@infinite-canvas/shared/plug
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import { CanvasNodeType, type CanvasNodeData } from "@infinite-canvas/shared/canvas/schema/canvas";
 import { NODE_DEFAULT_SIZE } from "@infinite-canvas/shared/canvas/schema/node-specs";
-import type { CanvasSession } from "@workbench/lib/canvas/canvas-session";
+import type { CanvasGenerationHistory, CanvasSession } from "@workbench/lib/canvas/canvas-session";
 import { prepareImage } from "@workbench/lib/canvas/canvas-session-media";
 import { buildAngleLabel, buildAnglePrompt, buildGenerationConfig, isGenerationCanceled } from "@workbench/lib/canvas/canvas-generation-helpers";
 import { buildImageGenerationMetadata, imageMetadata } from "@workbench/lib/canvas/canvas-node-factory";
@@ -21,7 +21,7 @@ import { useConfigStore, type AiConfig } from "@workbench/stores/use-config-stor
 import type { useCanvasTasks } from "../use-canvas-tasks";
 
 type PreparedImage = Awaited<ReturnType<typeof prepareImage>>;
-export type ApplyCanvasImageResult = (target: { nodeId: string; signal: AbortSignal; taskId?: string }, url: string, update: (nodes: CanvasNodeData[], image: PreparedImage) => CanvasNodeData[], onAccepted: () => void) => Promise<boolean>;
+export type ApplyCanvasImageResult = (target: { nodeId: string; signal: AbortSignal; taskId?: string; storageKey?: string; generationHistory?: CanvasGenerationHistory }, url: string | Blob, update: (nodes: CanvasNodeData[], image: PreparedImage) => CanvasNodeData[], onAccepted: () => void) => Promise<boolean>;
 
 type ImageEditGeneration = {
     session: CanvasSession;

@@ -16,6 +16,7 @@ export type CanvasImageGenerationType = "generation" | "edit";
 export const nodeImageSchema = z.object({
     id: z.string(), status: nodeStatusSchema, errorDetails: z.string().optional(), content: z.string(),
     storageKey: z.string().optional(), naturalWidth: z.number(), naturalHeight: z.number(), bytes: z.number(), mimeType: z.string(),
+    imageSubmissionId: z.string().min(1).optional(), imageResultUncertain: z.boolean().optional(),
 });
 export type CanvasNodeImage = z.infer<typeof nodeImageSchema>;
 export const nodeTextSchema = z.object({ id: z.string(), status: nodeStatusSchema, errorDetails: z.string().optional(), content: z.string() });
@@ -35,6 +36,17 @@ export const webVideoTaskSchema = z.object({
     scriptId: z.string().min(1), script: z.string().min(1), paused: z.boolean(),
 }).strict();
 export type CanvasWebVideoTask = z.infer<typeof webVideoTaskSchema>;
+export const webImageTaskSchema = webVideoTaskSchema.extend({
+    nodeType: z.string().min(1), slotId: z.string().min(1).optional(), timeoutMs: z.number().positive(), originCallId: z.string().optional(),
+});
+export type CanvasWebImageTask = z.infer<typeof webImageTaskSchema>;
+export function sameCanvasImageRun(a: CanvasWebImageTask, b: CanvasWebImageTask) {
+    return sameCanvasVideoRun(a, b) && a.nodeType === b.nodeType && a.slotId === b.slotId && a.timeoutMs === b.timeoutMs && a.originCallId === b.originCallId;
+}
+export function isWebImageTaskOwner(projectId: string, node: { readonly id: string; readonly type: string; metadata?: { images?: readonly { id: string }[] } }, binding: CanvasWebImageTask) {
+    return node.type === binding.nodeType && node.id === binding.nodeId && projectId === binding.projectId &&
+        (binding.slotId === undefined || !!node.metadata?.images?.some(({ id }) => id === binding.slotId));
+}
 export function sameCanvasVideoRun(a: CanvasWebVideoTask, b: CanvasWebVideoTask) {
     return a.projectId === b.projectId && a.nodeId === b.nodeId && a.sourceId === b.sourceId && a.runId === b.runId &&
         a.id === b.id && a.model === b.model && a.scriptId === b.scriptId && a.script === b.script;
@@ -86,6 +98,9 @@ export const nodeMetadataSchema = z.object({
     webVideoSubmissionUncertain: z.boolean().optional(),
     webVideoUpload: z.object({ id: z.string().min(1), fingerprint: z.string().regex(/^[a-f0-9]{64}$/), submitting: z.boolean().optional() }).optional(),
     webVideoTask: webVideoTaskSchema.optional(),
+    webImageTasks: z.array(webImageTaskSchema).optional(),
+    imageSubmissionId: z.string().min(1).optional(),
+    imageResultUncertain: z.boolean().optional(),
     groupId: z.string().optional(),
     interactive: z.boolean().optional(),
 }).passthrough();

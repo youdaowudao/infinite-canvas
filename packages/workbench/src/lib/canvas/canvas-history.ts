@@ -84,6 +84,10 @@ function patchMetadata(before: CanvasNodeMetadata = {}, after: CanvasNodeMetadat
             const taskRows = (items: unknown) => ((items ?? []) as Array<Fields & { taskId: string }>).map((item) => ({ ...item, id: item.taskId }));
             const updated = applyRows(taskRows(value), changes(taskRows(from), taskRows(to)), false, strict, patchFields);
             next = { ...next, tasks: (updated.length ? updated.map(({ id: _, ...task }) => task) : undefined) as CanvasNodeMetadata["tasks"] };
+        } else if (key === "webImageTasks") {
+            const taskRows = (items: unknown) => ((items ?? []) as NonNullable<CanvasNodeMetadata["webImageTasks"]>).map((task) => ({ id: task.runId, task }));
+            const updated = applyRows(taskRows(value), changes(taskRows(from), taskRows(to)), false, strict, patchFields);
+            next = { ...next, webImageTasks: updated.length ? updated.map(({ task }) => task) : undefined };
         } else if ((key === "images" || key === "texts") && Array.isArray(from) && Array.isArray(to) && Array.isArray(value)) {
             const slots = changes(from as Slot[], to as Slot[]);
             next = { ...next, [key]: applyRows(value as Slot[], slots, false, strict, patchFields) };

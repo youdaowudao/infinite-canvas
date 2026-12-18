@@ -11,7 +11,13 @@ export function registerBuiltinNodeTools() {
         ["info", (ctx) => ({ title: "查看节点信息", label: "信息", icon: <Info className="size-4" />, run: () => hostActions.nodeOpenInfo({ nodeId: ctx.node.id }) })],
         ["ungroup", (ctx) => ctx.node.type === CanvasNodeType.Group && getNodeDefinition(ctx.node.type) ? { title: "取消节点分组", label: "解散组", icon: <Ungroup className="size-4" />, run: runNodeCommand(ctx, canvasUngroupNodes, { nodeIds: [ctx.node.id] }) } : null],
         ["delete", (ctx) => ({ title: "移除节点", label: "删除", icon: <Trash2 className="size-4" />, danger: true, run: runNodeCommand(ctx, canvasDeleteNodes, { nodeIds: [ctx.node.id] }) })],
-        ["retry", (ctx) => ctx.node.metadata?.status === "error" && getNodeDefinition(ctx.node.type) ? { title: "重新生成", label: "重试", icon: <RefreshCw className="size-4" />, run: runNodeCommand(ctx, nodeRetry, { nodeId: ctx.node.id }) } : null],
+        ["retry", (ctx) => {
+            const definition = getNodeDefinition(ctx.node.type);
+            const meta = ctx.node.metadata;
+            const query = definition?.useBuiltinPanel?.mode === "image" && meta?.status !== "loading" && Boolean(meta?.webImageTasks?.length || meta?.tasks?.length);
+            if (!definition || !query && meta?.status !== "error") return null;
+            return { title: query ? "查询原任务" : "重新生成", label: query ? "查询原任务" : "重试", icon: <RefreshCw className="size-4" />, run: runNodeCommand(ctx, nodeRetry, { nodeId: ctx.node.id }) };
+        }],
         ["interaction-toggle", (ctx) => {
             const definition = getNodeDefinition(ctx.node.type);
             if (!definition?.interactionToggle || !ctx.node.metadata?.content || definition.forceInteractive?.(ctx.node)) return null;

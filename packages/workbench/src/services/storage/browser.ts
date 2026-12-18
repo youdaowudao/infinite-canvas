@@ -1,6 +1,6 @@
 import localforage from "localforage";
 import type { StorageAdapter, StorageCollection } from "@infinite-canvas/shared/storage";
-import { canvasDocumentSchema, sameCanvasVideoRun, type CanvasDocument, type PluginStandaloneWork } from "@infinite-canvas/shared/canvas/schema/canvas";
+import { canvasDocumentSchema, isWebImageTaskOwner, sameCanvasImageRun, sameCanvasVideoRun, type CanvasDocument, type PluginStandaloneWork } from "@infinite-canvas/shared/canvas/schema/canvas";
 import { pluginSyncStorageKey } from "@infinite-canvas/shared/sync-data";
 import { applyAssetEdits, assetLibraryEditsSchema, assetLibraryKey } from "@infinite-canvas/shared/sync-records";
 import { canCompareWorkSync, nextRecordUpdatedAt, sameWorkOwner, serializeStandaloneWork, storedWorkSyncRecord, StorageError, workSyncChangeSchema } from "@infinite-canvas/shared/storage-data";
@@ -56,8 +56,14 @@ export function createBrowserStorage(): StorageAdapter {
                 if (proof !== undefined) return proof.identity === identity && typeof proof.fingerprint === "string" && (!write || proof.fingerprint === originalFingerprint) ? proof.fingerprint : null;
                 if (!write) return null;
                 const doc: CanvasDocument | undefined = await readIDBRequest(tx.objectStore(browserStores.projects).get(task.projectId));
-                const bound = doc?.nodes.find((node) => node.id === task.nodeId && node.type === "video")?.metadata?.webVideoTask;
-                if (!bound || doc?.id !== task.projectId || !sameCanvasVideoRun(bound, task)) return null;
+                const node = doc?.nodes.find((node) => node.id === task.nodeId);
+                if (!node || doc?.id !== task.projectId) return null;
+                if ("nodeType" in task) {
+                    if (!isWebImageTaskOwner(doc.id, node, task) || !node.metadata?.webImageTasks?.some((bound) => sameCanvasImageRun(bound, task))) return null;
+                } else {
+                    const bound = node.type === "video" ? node.metadata?.webVideoTask : undefined;
+                    if (!bound || !sameCanvasVideoRun(bound, task)) return null;
+                }
                 proofs.add({ identity, fingerprint: originalFingerprint }, key);
                 return originalFingerprint;
             });

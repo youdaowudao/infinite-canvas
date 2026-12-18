@@ -1,9 +1,9 @@
 import { uploadMediaFile, type UploadedFile } from "@workbench/services/file-storage";
-import { ModelExecutionError, type ModelTask } from "@infinite-canvas/shared/model-http";
+import { ModelExecutionError, modelErrorMessages, type ModelTask } from "@infinite-canvas/shared/model-http";
 import { nanoid } from "nanoid";
 import { z } from "zod";
 import { applyOps, canvasDocumentOpSchema, type CanvasDocumentOp } from "@infinite-canvas/shared/canvas/ops/apply";
-import type { CanvasGraph, CanvasTaskBinding, CanvasWebVideoTask } from "@infinite-canvas/shared/canvas/schema/canvas";
+import type { CanvasGraph, CanvasTaskBinding, CanvasWebImageTask, CanvasWebVideoTask } from "@infinite-canvas/shared/canvas/schema/canvas";
 import { PluginError } from "@infinite-canvas/shared/plugins";
 import { readonlySnapshot } from "@infinite-canvas/plugin-sdk/readonly-snapshot";
 import type { CanvasChangeSource, CanvasSelection, CanvasSnapshot, CanvasViewport, CanvasSessionEvents, CanvasTransactionOptions, CanvasSession as PublicCanvasSession } from "@infinite-canvas/plugin-sdk";
@@ -20,6 +20,7 @@ export type CanvasGenerationHistory = {
     applied: boolean;
     local: Map<string, { binding: CanvasTaskBinding; sourceType: string; receipt: Promise<ModelTask> }>;
     video?: CanvasWebVideoTask;
+    images?: Map<string | undefined, CanvasWebImageTask>;
 };
 type HistoryEntry = { edit: CanvasHistoryEdit; generation?: CanvasGenerationHistory };
 type History = { past: HistoryEntry[]; future: HistoryEntry[] };
@@ -130,7 +131,7 @@ export class CanvasSession implements PublicCanvasSession {
         return nodeIds.length === this.snapshot.selection.nodeIds.length && nodeIds.every((id, index) => id === this.snapshot.selection.nodeIds[index]) && connectionId === this.snapshot.selection.connectionId ? this.snapshot.selection : { nodeIds, connectionId };
     }
 
-    private commit(graph: CanvasGraph, options: TransactionOptions, history = true, taskChanges?: TaskTargetChanges, generationOwner?: AbortSignal, generationHistory?: CanvasGenerationHistory) {
+    private commit(graph: CanvasGraph, options: TransactionOptions, history = true, taskChanges?: TaskTargetChanges, generationOwner?: AbortSignal, generationHistory?: CanvasGenerationHistory, persist = true) {
         this.assertActive();
         const before = this.snapshot;
         const changed = graph.nodes !== this.document.nodes || graph.connections !== this.document.connections;
@@ -162,7 +163,7 @@ export class CanvasSession implements PublicCanvasSession {
         this.document = document;
         this.history = nextHistory;
         this.snapshot = snapshot;
-        if (changed) this.options.store.updateProject(this.projectId, document, { sessionId: this.id, revision: snapshot.revision, source });
+        if (changed && persist) this.options.store.updateProject(this.projectId, document, { sessionId: this.id, revision: snapshot.revision, source });
         if (viewport !== before.viewport) this.scheduleViewport();
         this.announce(() => {
             if (changed) this.emit("task-targets.changed", { nodes: document.nodes, revision: snapshot.revision, ...taskChanges });
@@ -209,10 +210,10 @@ export class CanvasSession implements PublicCanvasSession {
     }
 
     /** 宿主媒体结果、排序等完整更新仍经过同一纯文档操作。 */
-    updateDocument(updater: (graph: CanvasGraph) => CanvasGraph, options: TransactionOptions & { history?: boolean; generationOwner?: AbortSignal; generationHistory?: CanvasGenerationHistory }) {
+    updateDocument(updater: (graph: CanvasGraph) => CanvasGraph, options: TransactionOptions & { history?: boolean; generationOwner?: AbortSignal; generationHistory?: CanvasGenerationHistory; persist?: boolean }) {
         this.assertActive();
         const graph = applyOps(this.document, [{ type: "replace_graph", graph: updater(this.document) }]);
-        return this.commit(graph, options, options.history !== false, undefined, options.generationOwner, options.generationHistory);
+        return this.commit(graph, options, options.history !== false, undefined, options.generationOwner, options.generationHistory, options.persist);
     }
 
     /** 仅宿主手势可持有；被其他事务替换后不能提交旧草稿。 */
@@ -262,6 +263,13 @@ export class CanvasSession implements PublicCanvasSession {
         }
     }
 
+    generationForImageTask(binding: Pick<CanvasWebImageTask, "nodeId" | "slotId" | "runId">) {
+        for (let index = this.history.past.length - 1; index >= 0; index--) {
+            const generation = this.history.past[index].generation;
+            if (generation?.nodeId === binding.nodeId && generation.images?.get(binding.slotId)?.runId === binding.runId) return generation;
+        }
+    }
+
     adoptGeneration(generation: CanvasGenerationHistory, owner: AbortSignal) {
         const entry = this.generationHistory.get(generation.owner);
         if (!entry || !generation.applied) return false;
@@ -278,8 +286,9 @@ export class CanvasSession implements PublicCanvasSession {
         const operation = undo ? "undo" : "redo";
         const graph = applyCanvasHistory(this.document, entry.edit, undo, !!entry.generation);
         if (!undo && entry.generation) {
-            const { nodeId, video, local, slotId } = entry.generation;
+            const { nodeId, video, local, slotId, images: imageTasks } = entry.generation;
             const recoverable = new Set([...local.values()].map(({ binding }) => binding.slotId));
+            for (const slot of imageTasks?.keys() ?? []) recoverable.add(slot);
             graph.nodes = graph.nodes.map((node) => {
                 if (node.id !== nodeId) return node;
                 const clean = cloneNodeForCopy(node);
@@ -287,6 +296,7 @@ export class CanvasSession implements PublicCanvasSession {
                     ...node, metadata: { ...node.metadata,
                         status: node.metadata?.tasks?.some((task) => task.slotId !== slotId) ? node.metadata.status : clean.metadata?.status,
                         tasks: node.metadata?.tasks?.filter((task) => task.slotId !== slotId),
+                        webImageTasks: node.metadata?.webImageTasks?.filter((task) => task.slotId !== slotId),
                         images: node.metadata?.images?.map((slot) => slot.id === slotId ? clean.metadata?.images?.find((item) => item.id === slotId) ?? slot : slot),
                         texts: node.metadata?.texts?.map((slot) => slot.id === slotId ? clean.metadata?.texts?.find((item) => item.id === slotId) ?? slot : slot),
                     },
@@ -300,12 +310,21 @@ export class CanvasSession implements PublicCanvasSession {
                 const wasLoading = (slot: { id: string; status: string }) => slot.status === "loading" && (slotId === undefined || slot.id === slotId);
                 const imageLoading = new Set(node.metadata?.images?.filter(wasLoading).map((slot) => slot.id));
                 const textLoading = new Set(node.metadata?.texts?.filter(wasLoading).map((slot) => slot.id));
-                const images = meta.images?.map((slot) => imageLoading.has(slot.id) && !recoverable.has(slot.id) && slot.status === "idle"
-                    ? { ...slot, status: "error" as const, errorDetails } : slot);
+                const images = meta.images?.map((slot) => {
+                    if (recoverable.has(slot.id) || slotId !== undefined && slot.id !== slotId) return slot;
+                    const before = node.metadata?.images?.find(({ id }) => id === slot.id);
+                    if (before?.imageSubmissionId || before?.imageResultUncertain) return { ...slot, status: "error" as const, imageResultUncertain: true, errorDetails: modelErrorMessages.MODEL_RESULT_UNCERTAIN };
+                    return imageLoading.has(slot.id) && slot.status === "idle" ? { ...slot, status: "error" as const, errorDetails } : slot;
+                });
                 const texts = meta.texts?.map((slot) => textLoading.has(slot.id) && !recoverable.has(slot.id) && slot.status === "idle"
                     ? { ...slot, content: "", status: "error" as const, errorDetails } : slot);
                 const primaryText = texts?.find((slot) => slot.id === meta.primaryTextId) ?? texts?.[0];
-                return { ...restored, metadata: { ...meta, images, texts, ...(primaryText && { content: primaryText.content }) } };
+                const uncertain = slotId === undefined && !imageTasks?.has(undefined) && (node.metadata?.imageSubmissionId || node.metadata?.imageResultUncertain);
+                const failedSlot = meta.status !== "loading" && !images?.some((slot) => slot.status === "success") && images?.find((slot) => slot.status === "error");
+                return { ...restored, metadata: { ...meta, images, texts, ...(primaryText && { content: primaryText.content }),
+                    ...(failedSlot && { status: "error", errorDetails: failedSlot.errorDetails }),
+                    ...(uncertain && { imageResultUncertain: true, status: "error", errorDetails: modelErrorMessages.MODEL_RESULT_UNCERTAIN }),
+                } };
             });
         }
         const target = readonlySnapshot(applyOps(this.document, [{ type: "replace_graph", graph }])) as CanvasGraph;

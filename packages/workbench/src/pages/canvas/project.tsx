@@ -109,7 +109,10 @@ export default function CanvasPage() {
         if (!project) { navigate("/canvas", { replace: true }); return; }
         const nodes = resetInterruptedGeneration(project.nodes, projectId, Boolean(models.tasks));
         const restored = { ...project, nodes };
-        if (nodes.some((node, i) => node !== project.nodes[i])) useCanvasStore.getState().updateProject(projectId, { nodes });
+        // 只恢复本页显示。有 Web 图片任务时，任何自动落盘都应由对应运行拿锁后执行。
+        const hasWebImageWork = !models.tasks && project.nodes.some(({ metadata }) => metadata?.webImageTasks?.length ||
+            metadata?.imageSubmissionId || metadata?.images?.some((slot) => slot.imageSubmissionId));
+        if (!hasWebImageWork && nodes.some((node, i) => node !== project.nodes[i])) useCanvasStore.getState().updateProject(projectId, { nodes });
         const session = new CanvasSession({ project: restored, store: useCanvasStore.getState(), isCurrent });
         const unsubscribe = useCanvasStore.subscribe((state) => {
             if (!session.signal.aborted && (!isCurrent() || state.projectDeletions[projectId])) void session.close().catch((error) => console.error("画布退出保存失败", error));
@@ -1237,11 +1240,11 @@ function InfiniteCanvasPage({ project, session }: { project: CanvasProject; sess
                     </div>
                 </CanvasDialog>
 
-                {stopConfirmation && <CanvasDialog key={stopConfirmation.id} title="停止生成？" description="当前生成请求会被中断，已经生成完成的内容会保留。" open onClose={stopConfirmation.cancel}>
+                {stopConfirmation && <CanvasDialog key={stopConfirmation.id} title={stopConfirmation.pauseImage ? "暂停查询？" : "停止生成？"} description={stopConfirmation.pauseImage ? "已取得任务号的图片将暂停查询，不会取消主站任务。" : "当前生成请求会被中断，已经生成完成的内容会保留。"} open onClose={stopConfirmation.cancel}>
                     <footer className="mt-3 flex justify-end gap-2">
                         <Button type="button" variant="outline" size="sm" data-cancel disabled={stopConfirmation.pending} onClick={stopConfirmation.cancel}>继续生成</Button>
                         <Button type="button" variant="destructive" size="sm" aria-busy={stopConfirmation.pending} disabled={stopConfirmation.pending} onClick={() => void stopConfirmation.accept()}>
-                            {stopConfirmation.pending && <LoaderCircle className="size-4 animate-spin" />}停止
+                            {stopConfirmation.pending && <LoaderCircle className="size-4 animate-spin" />}{stopConfirmation.pauseImage ? "暂停查询" : "停止"}
                         </Button>
                     </footer>
                 </CanvasDialog>}

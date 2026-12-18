@@ -1,6 +1,6 @@
 import type { CanvasDocumentOp } from "@infinite-canvas/shared/canvas/ops/apply";
 import type { CanvasSnapshot, ReadonlyCanvasNode } from "@infinite-canvas/plugin-sdk";
-import { CanvasNodeType, isCanvasTaskBinding, isWebVideoTaskOwner, sameCanvasVideoRun, type CanvasNodeData, type CanvasNodeMetadata, type CanvasTaskBinding, type CanvasWebVideoTask } from "@infinite-canvas/shared/canvas/schema/canvas";
+import { CanvasNodeType, isCanvasTaskBinding, isWebImageTaskOwner, isWebVideoTaskOwner, sameCanvasVideoRun, type CanvasNodeData, type CanvasNodeMetadata, type CanvasTaskBinding, type CanvasWebVideoTask } from "@infinite-canvas/shared/canvas/schema/canvas";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import { fitNodeSize } from "./canvas-node-size";
 
@@ -13,8 +13,11 @@ export type CanvasGenerationRequest = {
     batchSlots?: Map<string, AbortController>;
     mediaTarget?: { revision: number; type: string; originType?: string; slotId?: string };
     observesLocalBindings?: boolean;
+    observesWebImages?: boolean;
+    webImageSources?: Map<string | undefined, { sourceId: string; controller: AbortController }>;
     webVideoSubmissionId?: string;
     webVideoTask?: CanvasWebVideoTask;
+    webImageOperations?: Map<string, Promise<boolean>>;
     release: () => void;
 };
 
@@ -26,7 +29,7 @@ export function resolveNodeRetryTarget(projectId: string, node: ReadonlyCanvasNo
         if (canRestoreTasks) throw new ModelExecutionError("MODEL_CONFIG_MISSING");
         return { kind: "video" as const };
     }
-    const bindings = node.metadata?.tasks?.filter((binding) => slotId === undefined || binding.slotId === slotId);
+    const bindings = node.metadata?.tasks?.filter((binding) => slotId === undefined || binding.slotId === slotId || (node.type === CanvasNodeType.Image && binding.slotId === undefined));
     if (bindings?.length) {
         if (bindings.some((binding) => !isCanvasTaskBinding(projectId, node, binding))) throw new ModelExecutionError("MODEL_TASK_CONFLICT");
         if (!canRestoreTasks) throw new ModelExecutionError("MODEL_CONFIG_MISSING");
@@ -111,7 +114,8 @@ export function updateRecoveredCanvasTask(node: CanvasNodeData, binding: CanvasT
     const selected = slots.find((item) => item.id === primaryId);
     const primary = selected && selected.status !== "error" ? selected : slots.find((item) => item.status === "success");
     const success = patch.status === "success" || slots.some((item) => item.status === "success");
-    const status = tasks?.length && !keep ? "loading" : success ? "success" : "error";
+    const running = images ? images.some((slot) => slot.status === "loading") : tasks?.length && !keep;
+    const status = running ? "loading" : success ? "success" : "error";
     const metadata: CanvasNodeMetadata = { ...meta, ...(!binding.slotId ? patch : {}), images, texts, tasks, status, errorDetails: status === "error" ? patch.errorDetails : undefined };
     if (binding.slotId && primary) {
         metadata.content = primary.content;
@@ -179,7 +183,7 @@ export function invalidateChangedCanvasTasks(projectId: string, previous: Canvas
     }
     const updatedNodes = nodes.map((node) => {
         const meta = node.metadata;
-        if (!meta?.tasks?.length && !meta?.webVideoTask) return node;
+        if (!meta?.tasks?.length && !meta?.webVideoTask && !meta?.webImageTasks?.length) return node;
         const oldMeta = before.get(node.id)?.metadata;
         const targetReplaced = replaced.has(node.id);
         const slotRemoved = (binding: CanvasTaskBinding) => wasCanvasTaskSlotRemoved(removedSlots, node.id, binding.slotId);
@@ -189,6 +193,9 @@ export function invalidateChangedCanvasTasks(projectId: string, previous: Canvas
         const tasks = updated.metadata?.tasks;
         const remaining = tasks?.filter((binding) => !targetReplaced && !slotRemoved(binding) && isCanvasTaskBinding(projectId, updated, binding));
         if (remaining?.length !== tasks?.length) updated = { ...updated, metadata: { ...updated.metadata, tasks: remaining } };
+        const imageTasks = meta.webImageTasks?.filter((binding) => !targetReplaced &&
+            !wasCanvasTaskSlotRemoved(removedSlots, node.id, binding.slotId) && isWebImageTaskOwner(projectId, updated, binding));
+        if (imageTasks?.length !== meta.webImageTasks?.length) updated = { ...updated, metadata: { ...updated.metadata, webImageTasks: imageTasks } };
         const video = meta.webVideoTask;
         if (!video) return updated;
         const sourceReadded = added.has(video.sourceId) && oldMeta?.webVideoTask && sameCanvasVideoRun(oldMeta.webVideoTask, video);

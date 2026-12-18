@@ -1,5 +1,5 @@
 import type { StorageMode } from "./runtime.js";
-import type { CanvasDocument, CanvasWebVideoTask, PluginStandaloneWork } from "./canvas/schema/canvas.js";
+import type { CanvasDocument, CanvasWebImageTask, CanvasWebVideoTask, PluginStandaloneWork } from "./canvas/schema/canvas.js";
 import type { ChatSyncRecord, ProjectDeletion, StorageRecord, WorkSyncRecord } from "./storage-data.js";
 export type { ChatSyncRecord, WorkSyncRecord } from "./storage-data.js";
 import type { ArchiveInstall, ArchivePreferences } from "./work-archive.js";
@@ -30,7 +30,7 @@ export interface StorageAdapter {
     readonly kind: StorageMode;
     readonly state: StorageCollection;
     /** 仅 Web 宿主保存原渠道凭据的摘要；普通项目文档与插件均不携带它。 */
-    canvasVideoConnection?(task: CanvasWebVideoTask, identity: string, originalFingerprint?: string): Promise<string | null>;
+    canvasVideoConnection?(task: CanvasWebVideoTask | CanvasWebImageTask, identity: string, originalFingerprint?: string): Promise<string | null>;
     readonly pluginVideoTasks?: {
         prepare(): Promise<void>;
         read(id: string, target: PluginTaskTarget): Promise<WebPluginVideoReceipt>;
