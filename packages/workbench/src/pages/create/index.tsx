@@ -382,12 +382,15 @@ export default function CreatePage() {
 
     const regenerate = async (log: CreateLog) => {
         if (running) return;
+        const imageCount = log.kind === "image" ? log.slots.length : 0;
+        if (log.kind === "image" && log.slots.some((slot) => slot.resultUncertain || slot.submitting) &&
+            !window.confirm(`有图片结果未确认，请先在主站核对原任务。确认将新提交 ${imageCount} 张图片？`)) return;
         if (log.kind === "video" && log.status === "interrupted" &&
             !window.confirm("上次视频提交结果未确认。请先在主站核对原任务，是否确认重新提交？")) return;
         touched.current = true;
         setType(log.kind);
         setPrompt(log.prompt);
-        if (log.kind === "image") await generation.generateImage({ prompt: log.prompt, sessionId: activeSessionId, references: log.references });
+        if (log.kind === "image") await generation.generateImage({ prompt: log.prompt, sessionId: activeSessionId, references: log.references, overrides: { count: String(imageCount) } });
         else if (log.kind === "video") await generation.generateVideo({ prompt: log.prompt, sessionId: activeSessionId, references: log.references });
         else await generation.generateAudio({ prompt: log.prompt, sessionId: activeSessionId, references: [] });
     };
@@ -428,6 +431,7 @@ export default function CreatePage() {
 
     const actions: CreateEntryActions = {
         signal: pageSignal.current.signal,
+        running,
         onPreviewImage: (image, images = [image]) => {
             // 预览覆盖当前会话的全部生成图片，单张结果也能继续看上一张或下一张。
             const sessionImages = sessionLogs(logs, activeSessionId).flatMap((log) => log.kind === "image" ? log.images : []);
@@ -449,6 +453,7 @@ export default function CreatePage() {
         onReuse: (log) => void reuse(log),
         onRegenerate: (log) => void regenerate(log),
         onWaitVideo: (log) => generation.waitVideoResult(log),
+        onWaitImage: (log, slotId) => { if (!running) generation.waitImageResult(log, slotId); },
     };
 
     const session = sessions.find((item) => item.id === activeSessionId);

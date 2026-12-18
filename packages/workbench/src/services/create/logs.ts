@@ -10,12 +10,22 @@ export type ImageLogConfig = Pick<AiConfig, "model" | "imageModel" | "quality" |
 export type VideoLogConfig = Pick<AiConfig, "model" | "videoModel" | "size" | "vquality" | "videoSeconds" | "videoGenerateAudio" | "videoWatermark" | "videoMode">;
 export type AudioLogConfig = Pick<AiConfig, "model" | "audioModel" | "audioVoice" | "audioFormat" | "audioSpeed">;
 
+export type ImageLogSlot = {
+    id: string;
+    error?: string;
+    submitting?: boolean;
+    resultUncertain?: boolean;
+    waitError?: string;
+    task?: WorkbenchVideoTask & { timeoutMs: number; originCallId?: string };
+};
+
 export type ImageLog = {
     kind: "image";
     id: string;
     generationId: string;
     sessionId?: string;
-    slots: { id: string; error?: string }[];
+    slots: ImageLogSlot[];
+    webAsync?: true;
     createdAt: number;
     title: string;
     prompt: string;
@@ -33,6 +43,13 @@ export type ImageLog = {
     tasks?: Array<{ taskId: string; error?: string }>;
     images: StoredOutputImage[];
 };
+
+export function imageSlotState(log: Pick<ImageLog, "images" | "tasks">, slot: ImageLogSlot) {
+    if (log.images.some((image) => image.id === slot.id)) return "success";
+    if (slot.error) return "failed";
+    if (slot.task || log.tasks?.some(({ taskId }) => taskId === slot.id)) return "bound";
+    return slot.submitting ? "submitting" : "preparing";
+}
 
 export type VideoLog = {
     kind: "video";

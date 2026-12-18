@@ -65,7 +65,7 @@ export function ConfigPreferences() {
             <h3 id={`${sectionId}-waiting`} className="mb-2 text-sm font-semibold">生成等待</h3>
             <div className="grid gap-4 md:grid-cols-2">
                 {([
-                    { key: "imageWaitMinutes", label: "生图请求等待时间（分钟）", unit: 60_000, fallback: DEFAULT_IMAGE_WAIT_MS, hint: "只影响新发起的同步生图请求；超时不会自动重新生成。" },
+                    { key: "imageWaitMinutes", label: "生图请求等待时间（分钟）", unit: 60_000, fallback: DEFAULT_IMAGE_WAIT_MS, hint: "对新发起的同步生图请求生效；异步生图的单次提交、查询和下载分别计时。超时不会自动重新生成。" },
                     { key: "videoPollSeconds", label: "视频状态查询间隔（秒）", unit: 1000, fallback: DEFAULT_VIDEO_POLL_MS, hint: "视频任务仍在生成时继续查询，不再限制查询次数。" },
                 ] as const).map(({ key, label, unit, fallback, hint }) => <div key={key} className="min-w-0">
                     <label htmlFor={`${sectionId}-${key}`} className="mb-2 block w-fit text-sm">{label}</label>

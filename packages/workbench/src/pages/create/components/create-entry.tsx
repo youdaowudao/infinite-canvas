@@ -13,10 +13,11 @@ import { videoResolutionLabel, videoSecondsLabel, videoSizeLabel } from "@workbe
 import { Shimmer } from "@workbench/components/ai-elements/shimmer";
 import { modelOptionName } from "@workbench/stores/use-config-store";
 import type { ReferenceImage } from "@workbench/types/image";
-import type { AudioLog, CreateLog, ImageLog, VideoLog } from "@workbench/services/create/logs";
+import { imageSlotState, type AudioLog, type CreateLog, type ImageLog, type VideoLog } from "@workbench/services/create/logs";
 
 export type CreateEntryActions = {
     signal: AbortSignal;
+    running: boolean;
     onPreviewImage: (image: StoredOutputImage, images?: StoredOutputImage[]) => void;
     onPreviewReference: (reference: ReferenceImage, references?: ReferenceImage[]) => void;
     onAddReference: (image: StoredOutputImage) => Promise<void>;
@@ -28,6 +29,7 @@ export type CreateEntryActions = {
     onReuse: (log: CreateLog) => void;
     onRegenerate: (log: CreateLog) => void;
     onWaitVideo: (log: VideoLog) => void;
+    onWaitImage: (log: ImageLog, slotId: string) => void;
 };
 
 export function CreateEntry({ log, actions, hidePrompt = false }: { log: CreateLog; actions: CreateEntryActions; hidePrompt?: boolean }) {
@@ -79,12 +81,18 @@ function ImageResults({ log, actions }: { log: ImageLog; actions: CreateEntryAct
                         const image = log.images.find((item) => item.id === slot.id);
                         if (image) return <ImageResult key={slot.id} log={log} image={image} index={index} actions={actions} />;
                         if (slot.error) return <ResultMessage key={slot.id} tone="error" text={slot.error} />;
+                        if (imageSlotState(log, slot) === "bound" && (slot.waitError || !actions.running)) return (
+                            <div key={slot.id} className="grid min-h-24 place-items-center gap-2 rounded-xl border border-dashed p-4 text-center text-sm text-muted-foreground">
+                                {slot.waitError || "等待查询结果"}
+                                <Button variant="outline" size="xs" disabled={actions.running} onClick={() => actions.onWaitImage(log, slot.id)}>查询原任务</Button>
+                            </div>
+                        );
                         if (log.status === "interrupted") return <ResultMessage key={slot.id} tone="error" text="页面已重新打开，无法确认这张图片的结果。" />;
                         return <PendingResult key={slot.id} kind="image" />;
                     })}
                 </div>
             </div>
-            {log.slots.some((slot) => slot.error) || log.status === "failed" || log.status === "interrupted" ? <div className="mt-2"><Button variant="ghost" size="xs" onClick={() => actions.onRegenerate(log)}>重新生成</Button></div> : null}
+            {log.slots.some((slot) => slot.error) || log.status === "failed" || log.status === "interrupted" ? <div className="mt-2"><Button variant="ghost" size="xs" disabled={actions.running} onClick={() => actions.onRegenerate(log)}>重新生成</Button></div> : null}
         </>
     );
 }

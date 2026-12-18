@@ -11,7 +11,7 @@ description: 内置调用脚本覆盖的协议、渠道填写方式与限制
 
 渠道保存共用的服务地址；渠道下每个分组独立保存名称、API Key 和模型列表，模型各自选择用途与调用脚本。在分组中拉取模型时只使用该分组的 Key；同名模型可以位于多个分组，选择器显示「渠道 / 分组」用于区分。
 
-在渠道模型的「调用方式」中选择脚本。内置脚本按「协议名＋用途」命名，例如「Responses 协议生图」「Responses 协议文本」，每个脚本只适用生图、视频、文本或音频中的一种类型。拉取并加入模型时自动填写类型和调用方式：Gemini、Nano Banana 生图选择 Gemini，Grok 生图和视频选择对应 Grok 脚本，其他生图选择 Images、视频选择 Videos（包括 Veo），文本选择 Responses，音频选择 Chat Completions。普通 Gemini 文本模型仍识别为文本，已有手工选择保留；在渠道编辑器改类型时重新预选对应脚本。选择面板默认显示当前模型类型，也可以切换为其他类型；点击脚本卡片后，模型类型与调用方式一起更新，保存渠道后生效。仅切换类型后取消，不改变原设置。
+在渠道模型的「调用方式」中选择脚本。内置脚本按「协议名＋用途」命名，例如「Responses 协议生图」「Responses 协议文本」，每个脚本只适用生图、视频、文本或音频中的一种类型。拉取并加入模型时自动填写类型和调用方式：UseGoodAI 渠道上的 `nano-banana-*` 生图选择 Gemini 原生异步，其他 Gemini、Nano Banana 生图选择 Gemini，Grok 生图和视频选择对应 Grok 脚本，其他生图选择 Images、视频选择 Videos（包括 Veo），文本选择 Responses，音频选择 Chat Completions。普通 Gemini 文本模型仍识别为文本，已有手工选择保留；在渠道编辑器改类型时重新预选对应脚本。选择面板默认显示当前模型类型，也可以切换为其他类型；点击脚本卡片后，模型类型与调用方式一起更新，保存渠道后生效。仅切换类型后取消，不改变原设置。
 
 卡片说明仅保留请求方法、实际路径和必要的模型要求或限制；生成、参考图编辑及视频任务查询分别列出。例如「Images 协议生图」使用 `POST /v1/images/generations`，参考图编辑使用 `POST /v1/images/edits`；「Agnes 协议生图」均使用 `POST /v1/images/generations`。可以直接搜索路径查找调用方式。「说明与调用路径」支持多行编辑，修改源码中的调用路径时应同步更新说明，分享包会保留这些内容。
 
@@ -30,6 +30,7 @@ description: 内置调用脚本覆盖的协议、渠道填写方式与限制
 | 生图 | Images 协议生图 | `POST /v1/images/generations`；有参考图时 `POST /v1/images/edits` |
 | 生图 | Chat Completions 协议生图 | `POST /v1/chat/completions` |
 | 生图 | Responses 协议生图 | `POST /v1/responses`，调用 `image_generation` 工具 |
+| 生图 | UseGoodAI Nano Banana（Gemini 原生异步） | `POST /v1beta/models/{model}:generateContent/async`，按任务号查询 `GET /v1/images/tasks/{id}` |
 | 文本 | Responses 协议文本 | `POST /v1/responses` |
 | 文本 | Chat Completions 协议文本 | `POST /v1/chat/completions` |
 | 文本 | Messages 协议文本 | `POST /v1/messages` |
@@ -37,6 +38,8 @@ description: 内置调用脚本覆盖的协议、渠道填写方式与限制
 | 音频 | Chat Completions 协议音频 | `POST /v1/chat/completions` |
 
 Chat Completions 生图用于支持聊天生图的兼容服务，发送 `messages` 和 `modalities: ["text", "image"]`。比例、分辨率通过 `image_config.aspect_ratio`、`image_config.image_size` 传递；这是服务扩展字段，具体支持范围以渠道为准。若渠道文档使用其他字段，可直接编辑脚本。结果支持 `message.images`、`message.content` 中的 `image_url`，以及正文中的 Markdown 图片链接；只返回普通文字不算生图成功。该脚本不发送 Images 专用的像素尺寸、质量和透明背景字段。
+
+UseGoodAI 的 Gemini 原生异步脚本保留 ID `usegoodai-responses-image`。每张图提交一次，画布和创作页保存任务号后按原号查询；插件仍一次 `await` 取得全部结果。脚本透传所选比例与档位（含 8K），不降档或自动补发，实际支持与计费以服务为准。成品只从校验通过的地址下载，不携带模型凭据。
 
 Responses 生图使用配置的主模型调用 `image_generation`，需选支持该工具的主模型；不会根据名称自动替换模型。参考图片放入 `input_image`，尺寸、质量、透明背景放入图片工具，输出为 PNG。工具使用服务默认的生图模型，可在脚本的 `tool` 对象中明确设置 `model`。Chat Completions 与 Responses 两个生图脚本都按生成数量发起请求，使用「偏好设置 → 生成等待」中的生图请求等待时间（默认 20 分钟）；参考图保留公开链接和 data URL，浏览器临时图片才转换为 Base64。Responses 的工具参数依据 [OpenAI 图片工具文档](https://developers.openai.com/api/docs/guides/tools-image-generation)。
 
@@ -142,7 +145,7 @@ UseGoodAI Web 版主站视频目录明确声明 `openai_video_relay` 时匹配�
 
 Web 版「设置 → 对象存储」默认使用主站存储。本地参考音视频先向主站申请批次，浏览器直接 PUT 文件，再确认并取得读取链接；签名地址由主站提供，不在客户端设置主站存储凭据。确认失败时重试原批次；公网链接直接使用。用户也可选择自有存储，独立本地模式和其他协议继续使用原 S3 兼容配置。主站上传接口需要服务端实际启用后才能使用。
 
-「设置 → 偏好设置 → 生成等待」可配置同步生图请求时间（默认20分钟）、视频状态查询间隔（默认30秒）。自定义脚本显式指定的 HTTP 超时优先；通用脚本内部 `utils.poll` 参数保持原语义。应用视频任务按主站终态继续查询，不再因固定次数而停止。
+「设置 → 偏好设置 → 生成等待」可配置生图请求等待时间（默认 20 分钟）和视频状态查询间隔（默认 30 秒）。对 UseGoodAI Gemini 原生异步生图，这个等待时间分别用于单次提交、查询和下载，不是整项任务的总时限。自定义脚本显式指定的 HTTP 超时优先；通用脚本内部 `utils.poll` 参数保持原语义。应用视频任务按主站终态继续查询，不再因固定次数而停止。
 
 ## 为本地参考素材提供公开链接
 
