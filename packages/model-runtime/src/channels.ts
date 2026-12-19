@@ -27,6 +27,8 @@ export async function fetchChannelModels(baseUrl: string, apiKey: string, format
             const unverified = new Set<string>();
             for (const item of models) {
                 if (typeof item?.id !== "string" || item.video == null) continue;
+                // 明确改为其他协议表示已撤销通用视频能力，结构异常才属于未核实。
+                if (typeof item.video.protocol === "string" && item.video.protocol && item.video.protocol !== "openai_video_relay") continue;
                 const spec = videoRelaySpecSchema.safeParse(item.video);
                 if (spec.success) specs.set(item.id, spec.data);
                 else unverified.add(item.id);

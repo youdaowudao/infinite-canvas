@@ -103,9 +103,9 @@ export const useGoodAIVideoScript: CallScript = {
     id: "usegoodai-video",
     name: "UseGoodAI 通用视频",
     capability: "video",
-    description: "POST /v1/videos（JSON）\nGET /v1/videos/{id}、/{id}/content；参考音视频使用公网链接，参考图按模型规格支持 Base64 或链接。",
+    description: "POST /v1/videos（JSON）\nGET /v1/videos/{id}、/{id}/content；按目录支持普通参考、独立首尾帧、续写与人物静音，参考音视频使用公网链接。",
     logo: "/usegoodai-logo.png",
-    source: createCallScriptSource("video", String.raw`const { model, prompt, images, videos, audios, taskId, options, utils } = params;
+    source: createCallScriptSource("video", String.raw`const { model, prompt, images, videos, audios, firstFrame, lastFrame, previousVideo, taskId, options, utils } = params;
 if (taskId) {
     const path = "/videos/" + encodeURIComponent(taskId);
     const state = await utils.http.get(path);
@@ -123,12 +123,13 @@ if (taskId) {
     }
     throw new Error("MODEL_TASK_PAUSED");
 }
-if (options.mode === "frames" && (images.length > 2 || videos.length || audios.length)) {
+if (options.mode === "frames" && (images.length > 2 || videos.length || audios.length || firstFrame || lastFrame || previousVideo)) {
     throw new Error("SCRIPT_VIDEO_REFERENCES_UNSUPPORTED");
 }
+const imageSource = async (image) => /^https?:\/\//i.test(image) ? image : await utils.toDataUrl(image);
 const references = [];
 for (const image of images) {
-    references.push(/^https?:\/\//i.test(image) ? image : await utils.toDataUrl(image));
+    references.push(await imageSource(image));
 }
 const data = {
     model,
@@ -143,6 +144,12 @@ if (options.mode === "frames" && references.length) {
         data.last_frame = references[1];
     }
 } else {
+    if (firstFrame) {
+        data.first_frame = await imageSource(firstFrame);
+    }
+    if (lastFrame) {
+        data.last_frame = await imageSource(lastFrame);
+    }
     if (references.length) {
         data.images = references;
     }
@@ -158,6 +165,12 @@ if (options.mode === "frames" && references.length) {
             data.audios.push(await utils.toPublicUrl(audio));
         }
     }
+}
+if (previousVideo) {
+    data.previous_video = { video_url: await utils.toPublicUrl(previousVideo) };
+}
+if (typeof options.muteVoice === "boolean") {
+    data.mute_voice = options.muteVoice;
 }
 try {
     const created = await utils.http.post("/videos", data);

@@ -70,6 +70,7 @@ async function main(params) {
 | `systemPrompt` | `string` | 原始系统提示词 |
 | `reasoningEffort` | `string` | 文本思考程度，`auto` 表示由服务决定 |
 | `images` / `videos` / `audios` | `string[]` | 参考素材原始链接，按输入顺序排列；可能是 HTTP 地址、`blob:` 或 `data:` URL，没有时为空数组 |
+| `firstFrame` / `lastFrame` / `previousVideo` | `string \| undefined` | 主站通用视频明确指定的首帧、尾帧及续写源。各自独立，普通参考数组不含这些素材，按模型目录能力提供 |
 | `messages` | `Array` | 文本对话消息，已包含系统消息 |
 | `tools` | `object \| undefined` | 仅文本用途：画布聊天时存在，见下文「支持画布聊天」 |
 | `taskId` | `string \| undefined` | 仅视频：创建时为空，查询时为创建返回的 `id` |
@@ -98,13 +99,14 @@ async function main(params) {
 
 | 字段 | 说明 |
 | --- | --- |
-| `mode` | `frames` 首尾帧；`reference` 多素材参考 |
+| `mode` | `frames` 按图片顺序指定首尾帧；`reference` 普通参考及独立素材角色 |
 | `seconds` | 时长（秒，字符串） |
 | `size` | 像素尺寸；自动时为 `null` |
 | `resolution` | 如 `720p`、`1080p` |
 | `ratio` | 如 `16:9` |
 | `generateAudio` | 是否生成声音 |
 | `watermark` | 是否添加水印 |
+| `muteVoice` | 人物静音，仅支持的主站视频组合提供；`true` / `false` 均为显式设置，`undefined` 表示服务默认 |
 
 **audio**
 

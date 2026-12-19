@@ -88,9 +88,12 @@ export type VideoModelRequest = {
     call: ModelCall;
     prompt: string;
     images: ModelMediaInput[];
-    videos?: ModelMediaInput[];
-    audios?: ModelMediaInput[];
-    options: { seconds: string; size: string | null; resolution: string; ratio: string; generateAudio: boolean; watermark: boolean; mode: "frames" | "reference"; pollIntervalMs?: number };
+    videos?: (ModelMediaInput & { durationMs?: number })[];
+    audios?: (ModelMediaInput & { durationMs?: number })[];
+    firstFrame?: ModelMediaInput;
+    lastFrame?: ModelMediaInput;
+    previousVideo?: ModelMediaInput & { durationMs?: number };
+    options: { seconds: string; size: string | null; resolution: string; ratio: string; generateAudio: boolean; watermark: boolean; mode: "frames" | "reference"; muteVoice?: boolean; pollIntervalMs?: number };
 };
 
 export type VideoTaskQuery = { call: ModelCall; taskId: string };

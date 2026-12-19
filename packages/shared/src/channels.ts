@@ -10,14 +10,18 @@ const positiveInt = z.number().int().positive();
 const count = z.number().int().nonnegative();
 export const videoRelaySpecSchema = z.object({
     protocol: z.literal("openai_video_relay"),
+    max_create_body_bytes: positiveInt.optional(),
     combinations: z.array(z.object({
         resolution: z.string(),
+        required_aspect_ratios: z.array(z.string()).optional(),
         seconds: z.object({ min: positiveInt.optional(), max: positiveInt.optional(), values: z.array(positiveInt).optional() }).passthrough(),
         references: z.object({
             max_images: count.optional(), max_videos: count.optional(), max_audios: count.optional(), max_total: count.optional(),
             min_videos: count.optional(), allow_first_frame: z.boolean().optional(), allow_last_frame: z.boolean().optional(),
             allow_image_base64: z.boolean().optional(), image_base64_max_bytes: positiveInt.optional(), base64_total_max_bytes: positiveInt.optional(),
             allow_audio_only: z.boolean().optional(), require_image_or_video: z.boolean().optional(),
+            allow_frames_with_references: z.boolean().optional(), allow_last_frame_without_first: z.boolean().optional(), count_frames_as_images: z.boolean().optional(),
+            allow_previous_video: z.boolean().optional(), allow_mute_voice: z.boolean().optional(),
         }).passthrough(),
         price: z.object({ unit: z.string(), amount: z.number().nonnegative() }).passthrough().optional(),
     }).passthrough()),

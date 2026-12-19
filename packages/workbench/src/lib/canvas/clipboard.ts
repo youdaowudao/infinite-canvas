@@ -53,11 +53,19 @@ export function registerCanvasClipboard(session: CanvasSession, onAvailable?: (a
             let metadata = node.metadata;
             if (metadata?.groupId !== undefined) metadata = { ...metadata, groupId: ids.get(metadata.groupId) };
             if (metadata && ["text", "image", "video", "audio"].includes(node.type)) {
+                const roles = metadata.videoReferenceRoles;
+                const remapReachableSource = (id: string) => {
+                    const memberGroup = fragment.nodes.find((item) => item.id === id)?.metadata?.groupId;
+                    const reachable = fragment.connections.some((edge) => edge.toNodeId === node.id &&
+                        (edge.fromNodeId === id || edge.fromNodeId === memberGroup && ids.has(memberGroup)));
+                    return reachable ? ids.get(id) ?? id : id;
+                };
+                if (roles) metadata = { ...metadata, videoReferenceRoles: Object.fromEntries(Object.entries(roles).map(([role, id]) => [role, id === undefined ? undefined : remapReachableSource(id)])) };
                 for (const field of ["composerContent", "prompt"] as const) {
                     const value = metadata[field];
                     if (value === undefined) continue;
                     const content = parseComposerTokens(value).map((token) => {
-                        const id = token.type === "reference" ? ids.get(token.nodeId) : undefined;
+                        const id = token.type === "reference" ? node.type === "video" ? remapReachableSource(token.nodeId) : ids.get(token.nodeId) : undefined;
                         return id === undefined ? token.value : formatConfigReference(id);
                     }).join("");
                     if (content !== value) metadata = { ...metadata, [field]: content };

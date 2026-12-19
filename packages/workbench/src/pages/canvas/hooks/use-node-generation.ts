@@ -26,7 +26,7 @@ import { models } from "@workbench/services/api/models/runtime";
 import { requestEdit, requestGeneration, requestImageQuestion } from "@workbench/services/api/image";
 import { prepareWebImageTask } from "@workbench/services/api/image-task";
 import { requestAudioGeneration } from "@workbench/services/api/audio";
-import { prepareVideoGeneration, type PreparedVideoGeneration, createVideoGenerationTask, isVideoTaskFailed, resolveGeneratedVideo, videoChannelFingerprint, waitForVideoGenerationTask } from "@workbench/services/api/video";
+import { prepareVideoGeneration, type PreparedVideoGeneration, type VideoMediaOptions, createVideoGenerationTask, isVideoTaskFailed, resolveGeneratedVideo, videoChannelFingerprint, waitForVideoGenerationTask } from "@workbench/services/api/video";
 import type { UploadedFile } from "@workbench/services/file-storage";
 import { resolveModelRequestConfig, useConfigStore, useEffectiveConfig, type AiConfig } from "@workbench/stores/use-config-store";
 import { useAssetStore } from "@workbench/stores/use-asset-store";
@@ -37,7 +37,6 @@ import { assertImageEditTaskSource, buildGenerationConfig, generationReferences,
 import { buildNodeGenerationContext, buildNodeResponseMessages } from "@workbench/components/canvas/canvas-node-generation";
 import type { CanvasNodeGenerationMode } from "@workbench/components/canvas/canvas-node-prompt-panel";
 import type { ReferenceImage } from "@workbench/types/image";
-import type { ReferenceVideo, ReferenceAudio } from "@workbench/types/media";
 import { resolveNodeRetryTarget, setTextNodeContent, startNodeGenerationRequest, stopNodeGenerationRequests, wasCanvasTaskSlotRemoved, type CanvasGenerationRequest } from "@workbench/lib/canvas/node-generation-state";
 import { confirmNodeStop, type NodeStopConfirmation } from "@workbench/lib/canvas/confirm-node-stop";
 import { readWebVideoTaskResult, sameWebVideoTask, saveWebVideoTask } from "./web-video-task";
@@ -301,7 +300,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
     }, [session, task.options, applyResult, mediaReceipt]);
 
     const completeVideoNodeTask = useCallback(
-        async (nodeId: string, submissionId: string | undefined, config: AiConfig, prompt: string, images: Parameters<typeof createVideoGenerationTask>[2], signal: AbortSignal, onAccepted: () => void, extra: CanvasNodeData["metadata"] = {}, videos: ReferenceVideo[] = [], audios: ReferenceAudio[] = [], prepared?: PreparedVideoGeneration, protectVideoMode = false) => {
+        async (nodeId: string, submissionId: string | undefined, config: AiConfig, prompt: string, images: Parameters<typeof createVideoGenerationTask>[2], signal: AbortSignal, onAccepted: () => void, extra: CanvasNodeData["metadata"] = {}, media: Pick<VideoMediaOptions, "videos" | "audios" | "firstFrame" | "lastFrame" | "previousVideo" | "muteVoice"> = {}, prepared?: PreparedVideoGeneration, protectVideoMode = false) => {
             const request = generationRequestsRef.current.get(nodeId);
             if (!request || request.controller.signal !== signal) throw new PluginError("PLUGIN_INACTIVE");
             signal.throwIfAborted();
@@ -323,14 +322,14 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                 return node;
             };
             const videoTask = await createVideoGenerationTask(config, prompt, images, {
-                ...options, videos, audios, protectVideoMode,
+                ...options, ...media, protectVideoMode,
                 ...(submissionId ? {
                     onReferenceUpload: async (fileDigests) => {
                         const previous = guard().metadata?.webVideoUpload;
                         const fingerprint = async (id: string) => {
                             const connection = await videoChannelFingerprint(config, config.model || config.videoModel, id);
                             return sha256(new TextEncoder().encode(JSON.stringify([projectId, nodeId, config.model || config.videoModel, connection,
-                                ...[videos, audios].map((items) => items.map(({ storageKey, url }) => storageKey ? { storageKey } : { url })), fileDigests,
+                                ...[media.videos ?? [], media.audios ?? [], ...(media.previousVideo ? [[media.previousVideo]] : [])].map((items) => items.map(({ storageKey, url }) => storageKey ? { storageKey } : { url })), fileDigests,
                             ])).buffer);
                         };
                         const resume = !!previous && !previous.submitting && previous.fingerprint === await fingerprint(previous.id);
@@ -734,7 +733,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             const sourceTextContent = sourceNode.type === CanvasNodeType.Text ? sourceNode.metadata?.content || "" : "";
             const editingTextNode = mode === "text" && Boolean(sourceTextContent);
             const sourceResource = readNodeResource(sourceNode, "execute", commandContext.scope);
-            const generationContext = buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, editingTextNode ? `请根据要求修改以下文本。\n\n原文：\n${sourceTextContent}\n\n修改要求：\n${prompt}` : prompt, commandContext.scope);
+            const generationContext = buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, editingTextNode ? `请根据要求修改以下文本。\n\n原文：\n${sourceTextContent}\n\n修改要求：\n${prompt}` : prompt, commandContext.scope, "execute", mode === "video" ? sourceNode.metadata?.videoReferenceRoles : undefined);
             const webVideoSubmissionId = mode === "video" && !models.tasks ? crypto.randomUUID() : undefined;
             const target = sourceNode.type === mode ? sourceNode : createCanvasNode(mode, {
                 x: sourceNode.position.x + sourceNode.width + 96 + getNodeSpec(mode).width / 2,
@@ -854,19 +853,23 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                 }
 
                 if (mode === "video") {
-                    const preference = videoReferencePreference(generationConfig, generationConfig.model, generationContext.imageCount);
+                    const explicit = generationContext.explicitVideoRoles;
+                    const muteSetting = sourceNode.metadata?.videoMuteVoice;
+                    const muteVoice = typeof muteSetting === "boolean" ? muteSetting : undefined;
+                    const media = { videos: generationContext.referenceVideos, audios: generationContext.referenceAudios,
+                        firstFrame: generationContext.firstFrame, lastFrame: generationContext.lastFrame, previousVideo: generationContext.previousVideo, muteVoice };
+                    const preference = videoReferencePreference(generationConfig, generationConfig.model, generationContext.imageCount, explicit ? "reference" : undefined);
                     let prepared: PreparedVideoGeneration | undefined;
-                    if (preference.candidate) {
+                    if (preference.candidate || explicit || muteSetting !== undefined) {
                         generationConfig.videoMode = preference.mode;
                         prepared = await prepareVideoGeneration(generationConfig, effectivePrompt, generationContext.referenceImages, {
-                            videos: generationContext.referenceVideos, audios: generationContext.referenceAudios,
-                            signal: controller.signal, protectVideoMode: true, strictVideoMode: preference.protect,
+                            ...media, signal: controller.signal, protectVideoMode: preference.candidate, strictVideoMode: preference.protect,
                         });
-                        prepared.assertCurrent();
+                        if (prepared.protect) prepared.assertCurrent();
                         const currentNode = nodesRef.current.find((node) => node.id === nodeId);
                         const currentConfig = buildGenerationConfig({ ...useConfigStore.getState().config, channelMode: "local" }, currentNode, "video");
-                        const currentPreference = videoReferencePreference(currentConfig, currentConfig.model, generationContext.imageCount);
-                        const currentContext = buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, prompt, commandContext.scope);
+                        const currentPreference = videoReferencePreference(currentConfig, currentConfig.model, generationContext.imageCount, currentNode?.metadata?.videoReferenceRoles ? "reference" : undefined);
+                        const currentContext = buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, prompt, commandContext.scope, "execute", currentNode?.metadata?.videoReferenceRoles);
                         if (currentNode?.type !== sourceNode.type || currentNode.metadata !== sourceNode.metadata || currentConfig.model !== generationConfig.model ||
                             currentPreference.mode !== preference.mode || currentPreference.protect !== preference.protect ||
                             currentContext.prompt !== generationContext.prompt || JSON.stringify(generationReferences(currentContext)) !== JSON.stringify(generationReferences(generationContext))) {
@@ -874,15 +877,16 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                         }
                         generationConfig.videoMode = prepared.actualMode;
                     }
-                    const metadata = {
+                    const metadata: CanvasNodeMetadata = {
                         webVideoSubmissionId, webVideoSubmissionUncertain: undefined,
                         webVideoUpload: rootId === sourceNode.id && !sourceNode.metadata?.webVideoUpload?.submitting ? sourceNode.metadata?.webVideoUpload : undefined,
                         webVideoTask: undefined, model: generationConfig.model, size: generationConfig.size,
                         seconds: generationConfig.videoSeconds, vquality: generationConfig.vquality, generateAudio: generationConfig.videoGenerateAudio,
                         watermark: generationConfig.videoWatermark, videoMode: generationConfig.videoMode, references: generationReferences(generationContext),
+                        videoRequest: explicit || muteSetting !== undefined ? { prompt: effectivePrompt, mode: prepared?.actualMode ?? "reference", ...(muteVoice === undefined ? {} : { muteVoice }) } : undefined,
                     };
                     begin(metadata);
-                    await completeVideoNodeTask(rootId, webVideoSubmissionId, generationConfig, effectivePrompt, generationContext.referenceImages, controller.signal, () => { resultAccepted = true; }, metadata, generationContext.referenceVideos, generationContext.referenceAudios, prepared, preference.candidate);
+                    await completeVideoNodeTask(rootId, webVideoSubmissionId, generationConfig, effectivePrompt, generationContext.referenceImages, controller.signal, () => { resultAccepted = true; }, metadata, media, prepared, preference.candidate);
                     return;
                 }
                 if (mode === "audio") {
@@ -1040,6 +1044,10 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                 await pollVideoNodeTask(node, false, commandContext.signal);
                 return;
             }
+            if (node.type === CanvasNodeType.Video && node.metadata?.references === undefined && !node.metadata?.webVideoSubmissionUncertain) {
+                await handleGenerateNode(node.id, "video", node.metadata?.composerContent ?? node.metadata?.prompt ?? "", commandContext);
+                return;
+            }
             if (node.type === CanvasNodeType.Text) getGenerationCount(String(node.metadata?.textCount ?? 1));
             if (node.type === CanvasNodeType.Text && !imageId && (node.metadata?.textCount ?? 1) > 1) {
                 await handleGenerateNode(node.id, "text", node.metadata?.composerContent ?? node.metadata?.prompt ?? "", commandContext);
@@ -1048,6 +1056,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
             const savedImageMetadata = node.type === CanvasNodeType.Image ? node.metadata : undefined;
             const targetSlot = imageId ?? savedImageMetadata?.images?.find(({ id }) => id === savedImageMetadata?.primaryImageId)?.id ?? savedImageMetadata?.images?.[0]?.id;
             const hasSavedImageMetadata = Boolean(savedImageMetadata?.generationType);
+            const savedVideoRequest = node.type === CanvasNodeType.Video ? node.metadata?.videoRequest : undefined;
             const generationConfig =
                 hasSavedImageMetadata && savedImageMetadata
                     ? {
@@ -1064,10 +1073,11 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                 openConfigDialog(true, "builtin:channels", generationConfig.model);
                 throw new ModelExecutionError("MODEL_CONFIG_MISSING");
             }
+            if (savedVideoRequest) generationConfig.videoMode = savedVideoRequest.mode;
 
-            const context = hasSavedImageMetadata ? null : buildNodeGenerationContext(node.id, nodesRef.current, connectionsRef.current, node.metadata?.composerContent ?? node.metadata?.prompt ?? "", commandContext.scope);
-            const prompt = savedImageMetadata?.prompt || context?.prompt || "";
-            if (!prompt) {
+            const context = hasSavedImageMetadata || savedVideoRequest ? null : buildNodeGenerationContext(node.id, nodesRef.current, connectionsRef.current, node.metadata?.composerContent ?? node.metadata?.prompt ?? "", commandContext.scope);
+            const prompt = savedVideoRequest?.prompt ?? (savedImageMetadata?.prompt || context?.prompt || "");
+            if (!prompt && !savedVideoRequest) {
                 toast.warning("找不到提示词，无法重试", workbenchMessageOptions.warning);
                 throw new PluginError("PLUGIN_OPERATION_FAILED");
             }
@@ -1134,6 +1144,9 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                     return;
                 }
                 if (node.type === CanvasNodeType.Video) {
+                    const media = { videos: saved?.videos ?? context?.referenceVideos ?? [], audios: saved?.audios ?? context?.referenceAudios ?? [],
+                        firstFrame: saved?.firstFrame, lastFrame: saved?.lastFrame, previousVideo: saved?.previousVideo, muteVoice: savedVideoRequest?.muteVoice };
+                    const protect = Boolean(savedVideoRequest && videoReferencePreference(generationConfig, generationConfig.model, retryImages.length, savedVideoRequest.mode).candidate);
                     await completeVideoNodeTask(node.id, webVideoSubmissionId, generationConfig, prompt, retryImages, controller.signal, () => { resultAccepted = true; }, {
                         size: generationConfig.size,
                         seconds: generationConfig.videoSeconds,
@@ -1141,7 +1154,7 @@ export function useNodeGeneration(session: CanvasSession, { setDialogNodeId, cap
                         generateAudio: generationConfig.videoGenerateAudio,
                         watermark: generationConfig.videoWatermark,
                         videoMode: generationConfig.videoMode,
-                    }, saved?.videos ?? context?.referenceVideos ?? [], saved?.audios ?? context?.referenceAudios ?? []);
+                    }, media, undefined, protect);
                     return;
                 }
                 if (node.type === CanvasNodeType.Audio) {

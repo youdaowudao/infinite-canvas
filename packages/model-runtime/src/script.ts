@@ -5,10 +5,10 @@ import { DEFAULT_IMAGE_WAIT_MS, modelTimingMs } from "@infinite-canvas/shared/mo
 import type { ModelExecutionConfig } from "@infinite-canvas/shared/model-execution";
 import type { ModelCallUpstream } from "@infinite-canvas/shared/model-calls";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
-import { mediaDataUrlRanges } from "./image-data.js";
+import { imageMimeType, mediaDataUrlRanges } from "./image-data.js";
 
 type TraceLinks = boolean | "image-task";
-type RequestOptions = { redactReferenceLinks?: TraceLinks; timeout?: number; signal?: AbortSignal; onUpstream?: (entry: ModelCallUpstream) => void };
+type RequestOptions = { redactReferenceLinks?: TraceLinks; timeout?: number; signal?: AbortSignal; onUpstream?: (entry: ModelCallUpstream) => void; beforeVideoSubmit?: (bytes: number) => Promise<void> };
 
 export type PluginHttpOptions = {
     headers?: Record<string, string>;
@@ -33,6 +33,9 @@ export type ScriptArgs = {
     images?: string[];
     videos?: string[];
     audios?: string[];
+    firstFrame?: string;
+    lastFrame?: string;
+    previousVideo?: string;
     messages?: unknown[];
     tools?: unknown;
     options?: Record<string, unknown>;
@@ -42,6 +45,7 @@ export type ScriptArgs = {
     onUpstream?: (entry: ModelCallUpstream) => void;
     taskId?: string;
     beforeSubmit?: () => Promise<void>;
+    beforeVideoSubmit?: (bytes: number) => Promise<void>;
 };
 
 export type ScriptHost = {
@@ -168,10 +172,13 @@ function pluginUrl(config: ModelExecutionConfig, path: string, host: ScriptHost)
 function createPluginHttp(config: ModelExecutionConfig, host: ScriptHost, options?: RequestOptions): PluginHttp {
     const run = async (method: "get" | "post", path: string, body: unknown, opts?: PluginHttpOptions) => {
         const isForm = typeof FormData !== "undefined" && body instanceof FormData;
+        const json = method === "post" && options?.beforeVideoSubmit && !isForm ? JSON.stringify(body) : undefined;
+        if (json !== undefined) await options?.beforeVideoSubmit?.(new TextEncoder().encode(json).byteLength);
         const response = await traceRequest({
             method,
             url: pluginUrl(config, path, host),
             data: method === "post" ? body : undefined,
+            ...(json !== undefined ? { transformRequest: [() => json] } : {}),
             params: opts?.params,
             headers: pluginHeaders({ Authorization: `Bearer ${config.apiKey}`, ...opts?.headers }, method === "post" && !isForm && body !== undefined),
             responseType: opts?.responseType === "blob" ? "arraybuffer" : opts?.responseType || "json",
@@ -292,7 +299,7 @@ export async function runScript<T = unknown>(args: ScriptArgs, host: ScriptHost)
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     const main = new Function(`"use strict";\n${args.script}\nreturn typeof main === "function" ? main : undefined;`)();
     if (typeof main !== "function") throw new Error("SCRIPT_ENTRY_REQUIRED");
-    const requestOptions = { signal, onUpstream: args.onUpstream, redactReferenceLinks: args.redactReferenceLinks, timeout: args.capability === "image" ? modelTimingMs(args.options?.timeoutMs, DEFAULT_IMAGE_WAIT_MS) : undefined };
+    const requestOptions = { signal, onUpstream: args.onUpstream, redactReferenceLinks: args.redactReferenceLinks, beforeVideoSubmit: args.beforeVideoSubmit, timeout: args.capability === "image" ? modelTimingMs(args.options?.timeoutMs, DEFAULT_IMAGE_WAIT_MS) : undefined };
     return await main({
         capability: args.capability,
         model: config.model,
@@ -304,6 +311,9 @@ export async function runScript<T = unknown>(args: ScriptArgs, host: ScriptHost)
         images: args.images ?? [],
         videos: args.videos ?? [],
         audios: args.audios ?? [],
+        firstFrame: args.firstFrame,
+        lastFrame: args.lastFrame,
+        previousVideo: args.previousVideo,
         messages: args.messages ?? [],
         tools: args.tools,
         options: args.options ?? {},
@@ -338,19 +348,28 @@ export async function runScript<T = unknown>(args: ScriptArgs, host: ScriptHost)
 }
 
 /** Normalize whatever an image script returns into the app's generated-image shape. */
-export function normalizePluginImages(result: unknown): string[] {
+export async function normalizePluginImages(result: unknown): Promise<string[]> {
     const items = Array.isArray(result) ? result : [result];
-    const urls = items
-        .map((item) => {
+    const urls = (await Promise.all(items
+        .map(async (item) => {
             if (typeof item === "string") return item;
             if (item && typeof item === "object") {
                 const record = item as Record<string, unknown>;
                 if (typeof record.dataUrl === "string") return record.dataUrl;
                 if (typeof record.url === "string") return record.url;
-                if (typeof record.b64_json === "string") return `data:image/png;base64,${record.b64_json}`;
+                if (typeof record.b64_json === "string") {
+                    const base64 = record.b64_json;
+                    let type = typeof record.mime_type === "string" && record.mime_type.startsWith("image/") ? record.mime_type : "image/png";
+                    const prefix = base64.match(/^(?:\s*[A-Za-z0-9+/=]){1,16}/)?.[0];
+                    if (prefix) {
+                        try { type = await imageMimeType(Uint8Array.from(atob(prefix), (character) => character.charCodeAt(0))) ?? type; }
+                        catch { /* 保留服务声明或原回退，交给图片读取处理。 */ }
+                    }
+                    return `data:${type};base64,${base64}`;
+                }
             }
             return "";
-        })
+        })))
         .filter(Boolean);
     if (!urls.length) throw new ModelExecutionError("MODEL_RESULT_MISSING");
     return urls;

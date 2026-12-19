@@ -7,7 +7,7 @@ import { normalizeGenerationOptions, visibleOptions } from "@workbench/lib/gener
 import { normalizeVideoSeconds, inferVideoRatio, parseAspectRatio, isVideoResolution, parseVideoResolution, readVideoDimensions, VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN, videoRatioOptions } from "@workbench/lib/media-size";
 import { getUseGoodAIVideoCatalog } from "@workbench/services/api/usegoodai-video-references";
 import { OptionValueInput } from "./option-value-input";
-import { normalizeVideoModeValue, videoCatalogMismatch, videoCatalogPrice, matchingVideoCombinations, videoCombinationsAtResolution, videoReferenceChoices, videoScriptMismatch, type VideoReferenceCounts } from "@workbench/lib/video-relay";
+import { hasVideoExtensions, normalizeVideoModeValue, videoCatalogMismatch, videoCatalogPrice, matchingVideoCombinations, videoCombinationHasSeconds, videoCombinationsAtResolution, videoExtensionChoices, videoReferenceChoices, videoScriptMismatch, type VideoReferenceCounts } from "@workbench/lib/video-relay";
 import { ArrowLeftRight } from "lucide-react";
 import { encodeGroupModel, findGroupModel, saveVideoReferenceMode, useConfigStore, type AiConfig } from "@workbench/stores/use-config-store";
 
@@ -25,6 +25,8 @@ export const videoResolutionOptions = resolutionOptions.map((item) => ({ value: 
 export const videoSizeOptions = videoRatioOptions.map((item) => ({ value: item.value, label: item.value === "auto" ? "自动" : item.value }));
 export const videoSecondsRange = { min: VIDEO_SECONDS_MIN, max: VIDEO_SECONDS_MAX };
 
+export type VideoRoleSettings = { explicit: boolean; restoreMode: () => void; muteVoice?: boolean | null; setMuteVoice: (value: boolean | null) => void };
+
 type VideoSettingsPanelProps = {
     config: AiConfig;
     onConfigChange: (key: "vquality" | "videoSize" | "videoSeconds" | "videoGenerateAudio" | "videoWatermark" | "videoMode", value: string) => void;
@@ -34,21 +36,22 @@ type VideoSettingsPanelProps = {
     referenceImages?: { id: string; name: string }[];
     videoModeOverride?: string;
     onVideoModeChange?: (value?: "reference" | "frames") => void;
+    roleSettings?: VideoRoleSettings;
     className?: string;
 };
 
-function videoSettingsRelay(config: AiConfig) {
+export function videoSettingsRelay(config: AiConfig) {
     const target = findGroupModel(config, config.model || config.videoModel);
     const model = target?.model?.capability === "video" ? target.model : undefined;
     return { ...getUseGoodAIVideoCatalog(model), scriptId: model?.scriptId, modelId: model ? encodeGroupModel(target!.group.id, model.name) : "" };
 }
 
-export function VideoSettingsPanel({ config, onConfigChange, theme, references, referenceImages, videoModeOverride, onVideoModeChange, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: VideoSettingsPanelProps) {
+export function VideoSettingsPanel({ config, onConfigChange, theme, references, referenceImages, videoModeOverride, onVideoModeChange, roleSettings, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: VideoSettingsPanelProps) {
     const advanced = useRef<HTMLDetailsElement>(null);
     const seconds = Number(normalizeVideoSeconds(config.videoSeconds || "6"));
     const { spec, mainRelay, candidate, modelId, resolved, scriptId } = videoSettingsRelay(config);
     const savedMode = useConfigStore((state) => state.config.videoReferenceModes?.[modelId]);
-    const requestedMode = normalizeVideoModeValue(videoModeOverride ?? (candidate && savedMode ? references?.images === 0 ? "reference" : savedMode : config.videoMode), mainRelay || candidate);
+    const requestedMode = roleSettings?.explicit ? "reference" : normalizeVideoModeValue(videoModeOverride ?? (candidate && savedMode ? references?.images === 0 ? "reference" : savedMode : config.videoMode), mainRelay || candidate);
     const videoMode = candidate && !mainRelay && !videoModeOverride && !savedMode && (scriptId === "openai-video" && resolved || (references?.images ?? 0) > 2) ? "reference" : requestedMode;
     const selectedMode = videoModeOverride ?? savedMode ?? videoMode;
     const changeMode = (value?: "reference" | "frames") => {
@@ -71,14 +74,20 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, references, 
         ? [{ min: duration.min, max: duration.max }] : []);
     const suggestedRanges = hasCatalog ? ranges.filter((range, index) => ranges.findIndex((other) => other.min === range.min && other.max === range.max) === index) : [videoSecondsRange];
     const showSecondsInput = !hasCatalog || rows.some(({ seconds: duration }) => !duration.values?.length);
-    const combinations = spec ? matchingVideoCombinations(spec, `${resolution}p`, seconds, references, videoMode, candidate) : [];
+    const combinations = spec ? matchingVideoCombinations(spec, `${resolution}p`, seconds, references, videoMode, candidate, selectedRatio) : [];
     const price = videoCatalogPrice(combinations, seconds, references, videoMode);
     const standardVideo = candidate && !mainRelay && resolved && scriptId === "openai-video";
-    const choices = standardVideo ? { reference: undefined, first: false, last: false } : videoReferenceChoices(spec, `${resolution}p`, seconds);
-    const mismatch = videoCatalogMismatch(spec, `${resolution}p`, seconds, references, videoMode, candidate)?.replace("本次未提交。", "")
-        ?? (candidate && references ? videoScriptMismatch(mainRelay ? "usegoodai-video" : resolved ? scriptId : undefined, requestedMode, references, Boolean(savedMode || videoModeOverride)) : undefined);
+    const choices = standardVideo ? { reference: undefined, first: false, last: false } : videoReferenceChoices(spec, `${resolution}p`, seconds, selectedRatio);
+    const extensionChoices = videoExtensionChoices(spec, `${resolution}p`, seconds, selectedRatio);
+    const mismatch = videoCatalogMismatch(spec, `${resolution}p`, seconds, references, videoMode, candidate, selectedRatio)?.replace("本次未提交。", "")
+        ?? ((candidate || hasVideoExtensions(references)) && references ? videoScriptMismatch(mainRelay ? "usegoodai-video" : resolved ? scriptId : undefined, requestedMode, references, Boolean(savedMode || videoModeOverride)) : undefined);
     const frameLabel = choices.last === true ? "指定首帧 / 尾帧" : choices.first === true && choices.last === false ? "指定首帧" : "指定帧";
-    const ratioEntries = options.videoRatio.map((option) => ({ ...option, ...(parseAspectRatio(option.value) ?? { width: 0, height: 0 }) }));
+    const ratioRows = rows.filter((combo) => videoCombinationHasSeconds(combo, seconds) !== false);
+    const declaredRatios = [...new Set(ratioRows.flatMap((combo) => combo.required_aspect_ratios ?? []))];
+    const restrictedRatios = ratioRows.length > 0 && ratioRows.every((combo) => combo.required_aspect_ratios?.length);
+    const ratioOptions = restrictedRatios ? declaredRatios.map((value) => ({ value, label: value }))
+        : [...options.videoRatio, ...declaredRatios.filter((value) => !options.videoRatio.some((item) => item.value === value)).map((value) => ({ value, label: value }))];
+    const ratioEntries = ratioOptions.map((option) => ({ ...option, ...(parseAspectRatio(option.value) ?? { width: 0, height: 0 }) }));
     const ratioList = visibleOptions(ratioEntries, selectedRatio)
         .map((option) => ({ ...option, ...(parseAspectRatio(option.value) ?? { width: 0, height: 0 }) }));
     const applySize = (nextResolution: string, ratio: string) => {
@@ -128,7 +137,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, references, 
                         </button>
                     ))}
                 </div>
-                <OptionValueInput label="自定义视频比例" value={selectedRatio} theme={theme} valid={(value) => value === "auto" || Boolean(parseAspectRatio(value))} onCommit={(value) => applySize(resolution, value)} />
+                {!restrictedRatios ? <OptionValueInput label="自定义视频比例" value={selectedRatio} theme={theme} valid={(value) => value === "auto" || Boolean(parseAspectRatio(value)) && (!mainRelay || /^\d+:\d+$/.test(value))} onCommit={(value) => applySize(resolution, value)} /> : null}
             </SettingGroup>
             <SettingGroup title="秒数" color={theme.node.muted}>
                 {durationValues.length ? <div className="grid grid-cols-3 gap-2.5">
@@ -145,9 +154,19 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, references, 
                     <SecondsInput value={seconds} integer={mainRelay} theme={theme} onCommit={(value) => onConfigChange("videoSeconds", String(value))} />
                     <span className="text-sm" style={{ color: theme.node.muted }}>s</span>
                 </div> : <p className="text-xs" style={{ color: theme.node.muted }}>当前 {videoSecondsLabel(config.videoSeconds)}</p>}
-                {mismatch ? <div role="status" className="text-xs font-medium" style={{ color: theme.node.text }}>{mismatch}{candidate ? <button type="button" className="ml-1 underline underline-offset-2" onClick={() => { if (advanced.current) { advanced.current.open = true; (advanced.current.querySelector<HTMLElement>("button:not([disabled])") ?? advanced.current.querySelector<HTMLElement>("summary"))?.focus(); } }}>查看图片用途</button> : null}</div> : null}
+                {mismatch ? <div role="status" className="text-xs font-medium" style={{ color: theme.node.text }}>{mismatch}{candidate && !roleSettings?.explicit ? <button type="button" className="ml-1 underline underline-offset-2" onClick={() => { if (advanced.current) { advanced.current.open = true; (advanced.current.querySelector<HTMLElement>("button:not([disabled])") ?? advanced.current.querySelector<HTMLElement>("summary"))?.focus(); } }}>查看图片用途</button> : null}</div> : null}
             </SettingGroup>
-            {candidate ? null : <SettingGroup title="模式" color={theme.node.muted}>
+            {roleSettings && (extensionChoices.muteVoice || typeof roleSettings.muteVoice === "boolean") ? <SettingGroup title="人物静音" color={theme.node.muted}>
+                <div className="grid grid-cols-3 gap-2.5">
+                    <OptionPill selected={typeof roleSettings.muteVoice !== "boolean"} theme={theme} onClick={() => roleSettings.setMuteVoice(null)}>默认</OptionPill>
+                    <OptionPill selected={roleSettings.muteVoice === true} disabled={!extensionChoices.muteVoice} theme={theme} onClick={() => roleSettings.setMuteVoice(true)}>开启</OptionPill>
+                    <OptionPill selected={roleSettings.muteVoice === false} disabled={!extensionChoices.muteVoice} theme={theme} onClick={() => roleSettings.setMuteVoice(false)}>关闭</OptionPill>
+                </div>
+                {!extensionChoices.muteVoice ? <p className="text-xs" style={{ color: theme.node.muted }}>当前规格未开放人物静音，请恢复默认。</p> : null}
+            </SettingGroup> : null}
+            {roleSettings?.explicit ? <div className="flex items-center justify-between gap-2 text-xs" style={{ color: theme.node.muted }}>
+                <span>素材用途已在参考栏指定</span><button type="button" className="rounded px-1 py-1 hover:bg-black/5 dark:hover:bg-white/10" onClick={roleSettings.restoreMode}>恢复原用途设置</button>
+            </div> : candidate ? null : <SettingGroup title="模式" color={theme.node.muted}>
                 <div className="grid grid-cols-2 gap-2.5">
                     {videoModeOptions.map((item) => (
                         <OptionPill key={item.value} selected={videoMode === item.value} theme={theme} onClick={() => onConfigChange("videoMode", item.value)}>
@@ -172,7 +191,7 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, references, 
                     </> : <div className="text-right">目录金额 {price.amount}/{price.unit === "per_output_second" ? "输出秒" : "条"} · 以主站实际计费为准</div>}
                 </> : <span>{hasCatalog ? "目录暂未提供可确定的当前费用，可刷新模型列表；费用以主站为准。" : "暂未取得规格目录，可自定义尝试；实际支持与费用以主站为准。"}</span>}
             </div> : null}
-            {candidate ? <details ref={advanced} className="text-xs" style={{ color: theme.node.muted }}>
+            {candidate && !roleSettings?.explicit ? <details ref={advanced} className="text-xs" style={{ color: theme.node.muted }}>
                 <summary className="cursor-pointer py-2">高级设置</summary>
                 <div className="space-y-2 pt-2">
                     <div>图片用途 · 记住当前分组、模型，仅保存在本浏览器</div>

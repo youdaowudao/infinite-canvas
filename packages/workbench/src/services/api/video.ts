@@ -12,13 +12,16 @@ import { models } from "./models/runtime";
 import { network } from "@workbench/services/network/runtime";
 import { defaultCallScriptId } from "@workbench/lib/model-utils";
 import { cachedUseGoodAIVideoSpec, getUseGoodAIVideoCatalog, readUseGoodAIVideoSpec } from "./usegoodai-video-references";
-import { normalizeUseGoodAIVideoMode, videoCatalogMismatch, videoScriptMismatch } from "@workbench/lib/video-relay";
+import { hasVideoExtensions, normalizeUseGoodAIVideoMode, videoCatalogMismatch, videoScriptMismatch, type VideoReferenceCounts } from "@workbench/lib/video-relay";
 import { validateUseGoodAIReferences } from "./usegoodai-reference-validation";
 import type { ModelRequestOptions, VideoGenerationResult, VideoGenerationTask, VideoGenerationTaskState } from "./models/types";
 import type { ReferenceImage } from "@workbench/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@workbench/types/media";
 
-type VideoMediaOptions = ModelRequestOptions & { videos?: ReferenceVideo[]; audios?: ReferenceAudio[]; protectVideoMode?: boolean; strictVideoMode?: boolean };
+export type VideoMediaOptions = ModelRequestOptions & {
+    videos?: ReferenceVideo[]; audios?: ReferenceAudio[]; firstFrame?: ReferenceImage; lastFrame?: ReferenceImage; previousVideo?: ReferenceVideo; muteVoice?: boolean;
+    protectVideoMode?: boolean; strictVideoMode?: boolean;
+};
 
 export async function requestVideoGeneration(config: AiConfig, prompt: string, references: ReferenceImage[] = [], options?: VideoMediaOptions): Promise<VideoGenerationResult> {
     return waitForVideoGenerationTask(config, await createVideoGenerationTask(config, prompt, references, options), options);
@@ -66,6 +69,16 @@ export type PreparedVideoGeneration = Awaited<ReturnType<typeof prepareVideoGene
 
 export async function prepareVideoGeneration(config: AiConfig, prompt: string, references: ReferenceImage[] = [], options?: VideoMediaOptions) {
     await Promise.all([callScriptsReady, channelWrites.flush()]);
+    const imageUrl = (image: ReferenceImage) => image.storageKey ? "" : image.url || image.dataUrl || "";
+    const imageInput = (image: ReferenceImage) => ({ url: image.url || image.dataUrl, storageKey: image.storageKey });
+    const details = {
+        firstFrame: options?.firstFrame && imageUrl(options.firstFrame), lastFrame: options?.lastFrame && imageUrl(options.lastFrame),
+        previousVideo: Boolean(options?.previousVideo), videoDurations: [...(options?.videos ?? []), ...(options?.previousVideo ? [options.previousVideo] : [])].map((video) => video.durationMs), audioDurations: options?.audios?.map((audio) => audio.durationMs),
+    };
+    const counts: VideoReferenceCounts = { images: references.length, videos: options?.videos?.length ?? 0, audios: options?.audios?.length ?? 0,
+        ...details, firstFrame: Boolean(options?.firstFrame), lastFrame: Boolean(options?.lastFrame), muteVoice: options?.muteVoice };
+    const extensions = hasVideoExtensions(counts);
+    const protect = options?.protectVideoMode || extensions;
     const model = config.model || config.videoModel;
     const capability = modelCapabilityOf(config, model);
     if (capability && capability !== "video") throw new ModelExecutionError("MODEL_CONFIG_MISSING");
@@ -86,10 +99,8 @@ export async function prepareVideoGeneration(config: AiConfig, prompt: string, r
                 const latest = catalog.resolved ? catalog.spec : currentModel === item ? spec : undefined;
                 const effectiveScript = latest && callScriptSource(current.scriptId) === "builtin" && callScriptSource("usegoodai-video") === "builtin" && (current.scriptId === "usegoodai-video" || current.scriptId === defaultCallScriptId(current.model, "video")) ? "usegoodai-video" : current.scriptId;
                 if (effectiveScript !== requestConfig.scriptId) throw new Error("VIDEO_ROUTE_CHANGED");
-                if (latest) {
-                    const mismatch = videoCatalogMismatch(latest, resolution, duration, { images: references.length, videos: options?.videos?.length ?? 0, audios: options?.audios?.length ?? 0 }, mode, true);
-                    if (mismatch) throw new ModelExecutionError("MODEL_PARAMETER_INVALID", mismatch);
-                    validateUseGoodAIReferences(latest, references.map((image) => image.storageKey ? "" : image.url || image.dataUrl || ""), options?.videos?.length ?? 0, options?.audios?.length ?? 0, request.options, true);
+                if (latest || extensions) {
+                    validateUseGoodAIReferences(latest, references.map(imageUrl), counts.videos, counts.audios, request.options, true, details);
                 }
                 return;
             }
@@ -99,7 +110,7 @@ export async function prepareVideoGeneration(config: AiConfig, prompt: string, r
         }
         throw new ModelExecutionError("SCRIPT_REFERENCE_UPLOAD_FAILED", "模型连接或调用方式已改变，本次未提交。请重新生成。");
     };
-    const item = findGroupModel(options?.protectVideoMode ? useConfigStore.getState().config : config, model)?.model;
+    const item = findGroupModel(protect ? useConfigStore.getState().config : config, model)?.model;
     let spec = cachedUseGoodAIVideoSpec(item);
     if (network.kind === "browser" && callScriptSource(requestConfig.scriptId) === "builtin") {
         if (item && (requestConfig.scriptId === "usegoodai-video" || requestConfig.scriptId === defaultCallScriptId(item.name, "video"))) {
@@ -109,7 +120,7 @@ export async function prepareVideoGeneration(config: AiConfig, prompt: string, r
                     if (requestConfig.scriptId !== "usegoodai-video" || !(error instanceof ModelExecutionError) || error.code !== "SCRIPT_REFERENCE_IMAGE_LIMIT") throw error;
                 }
             }
-            if (options?.protectVideoMode) {
+            if (protect) {
                 const currentModel = findGroupModel(useConfigStore.getState().config, model)?.model;
                 const currentCatalog = getUseGoodAIVideoCatalog(currentModel);
                 if (currentModel !== item && !currentCatalog.resolved) throw new ModelExecutionError("SCRIPT_REFERENCE_UPLOAD_FAILED", "模型目录已更新，本次未提交。请重新生成以核实当前规格。");
@@ -119,44 +130,52 @@ export async function prepareVideoGeneration(config: AiConfig, prompt: string, r
         }
     }
     const mainRelay = requestConfig.scriptId === "usegoodai-video" && callScriptSource(requestConfig.scriptId) === "builtin";
+    if (extensions && (!mainRelay || network.kind !== "browser")) throw new ModelExecutionError("MODEL_PARAMETER_INVALID", "当前调用方式不支持指定的素材角色或人物静音。本次未提交。");
     const seconds = normalizeVideoSeconds(config.videoSeconds);
     const duration = Number(seconds);
     if (!Number.isFinite(duration) || duration <= 0 || (mainRelay && !Number.isInteger(duration))) {
         throw new ModelExecutionError("MODEL_PARAMETER_INVALID", mainRelay ? "主站视频接口的秒数须为正整数。" : "视频时长须为正数。");
     }
     const ratio = inferVideoRatio(config.size);
+    if (mainRelay && ratio !== "auto" && (!/^\d+:\d+$/.test(ratio) || !parseAspectRatio(ratio))) {
+        throw new ModelExecutionError("MODEL_PARAMETER_INVALID", "主站视频比例须为两个正整数，例如 16:9。本次未提交。");
+    }
     const resolution = normalizeVideoResolution(config.vquality);
-    const requestedMode = normalizeUseGoodAIVideoMode(config.videoMode);
+    const requestedMode = options?.firstFrame || options?.lastFrame || options?.previousVideo ? "reference" : normalizeUseGoodAIVideoMode(config.videoMode);
     const mode = mainRelay ? requestedMode : resolveVideoMode(config.videoMode, references.length);
-    if (options?.protectVideoMode || options?.strictVideoMode) {
-        const reason = videoScriptMismatch(requestConfig.scriptId, requestedMode, { images: references.length, videos: options?.videos?.length ?? 0, audios: options?.audios?.length ?? 0 }, options?.strictVideoMode);
+    if (protect || options?.strictVideoMode) {
+        const reason = videoScriptMismatch(requestConfig.scriptId, requestedMode, counts, options?.strictVideoMode);
         if (reason) throw new ModelExecutionError("MODEL_PARAMETER_INVALID", `${reason}。本次未提交。`);
     }
     if (mainRelay) {
-        const mismatch = videoCatalogMismatch(spec, resolution, duration, { images: references.length, videos: options?.videos?.length ?? 0, audios: options?.audios?.length ?? 0 }, mode, options?.protectVideoMode);
+        const mismatch = videoCatalogMismatch(spec, resolution, duration, counts, mode, protect, ratio);
         if (mismatch) throw new ModelExecutionError("MODEL_PARAMETER_INVALID", mismatch);
     }
     const request: VideoModelRequest = {
         call: requestConfig, prompt,
-        images: references.map((image) => ({ url: image.url || image.dataUrl, storageKey: image.storageKey })),
-        videos: options?.videos?.map((video) => ({ url: video.url, storageKey: video.storageKey })),
-        audios: options?.audios?.map((audio) => ({ url: audio.url, storageKey: audio.storageKey })),
-        options: { pollIntervalMs: modelTimingMs(Number(config.videoPollSeconds) * 1000, DEFAULT_VIDEO_POLL_MS), seconds, size: normalizeVideoSize(config.size, config.vquality), resolution, ratio: ratio === "auto" && !mainRelay ? "16:9" : ratio, generateAudio: boolConfig(config.videoGenerateAudio, true), watermark: boolConfig(config.videoWatermark, false), mode: options?.protectVideoMode && requestConfig.scriptId === "openai-video" ? "reference" : mode },
+        images: references.map(imageInput),
+        videos: options?.videos?.map((video) => ({ url: video.url, storageKey: video.storageKey, durationMs: video.durationMs })),
+        audios: options?.audios?.map((audio) => ({ url: audio.url, storageKey: audio.storageKey, durationMs: audio.durationMs })),
+        ...(options?.firstFrame ? { firstFrame: imageInput(options.firstFrame) } : {}),
+        ...(options?.lastFrame ? { lastFrame: imageInput(options.lastFrame) } : {}),
+        ...(options?.previousVideo ? { previousVideo: { url: options.previousVideo.url, storageKey: options.previousVideo.storageKey, durationMs: options.previousVideo.durationMs } } : {}),
+        options: { pollIntervalMs: modelTimingMs(Number(config.videoPollSeconds) * 1000, DEFAULT_VIDEO_POLL_MS), seconds, size: normalizeVideoSize(config.size, config.vquality), resolution, ratio: ratio === "auto" && !mainRelay ? "16:9" : ratio, generateAudio: boolConfig(config.videoGenerateAudio, true), watermark: boolConfig(config.videoWatermark, false), mode: protect && requestConfig.scriptId === "openai-video" ? "reference" : mode,
+            ...(typeof options?.muteVoice === "boolean" ? { muteVoice: options.muteVoice } : {}) },
     };
     const actualMode = requestConfig.scriptId === "openai-video" ? "reference" : mode;
-    if (options?.protectVideoMode && mainRelay) {
-        validateUseGoodAIReferences(spec, references.map((image) => image.storageKey ? "" : image.url || image.dataUrl || ""), options.videos?.length ?? 0, options.audios?.length ?? 0, request.options, true);
+    if (protect && mainRelay) {
+        validateUseGoodAIReferences(spec, references.map(imageUrl), counts.videos, counts.audios, request.options, true, details);
     }
-    if (options?.protectVideoMode) assertCurrent();
-    return { request, actualMode, assertCurrent };
+    if (protect) assertCurrent();
+    return { request, actualMode, assertCurrent, protect };
 }
 
 export async function createVideoGenerationTask(config: AiConfig, prompt: string, references: ReferenceImage[] = [], options?: VideoMediaOptions, prepared?: PreparedVideoGeneration): Promise<VideoGenerationTask> {
     const ready = prepared ?? await prepareVideoGeneration(config, prompt, references, options);
-    if (options?.protectVideoMode) ready.assertCurrent();
+    if (ready.protect) ready.assertCurrent();
     const result = await models.createVideoTask(ready.request, {
         ...options,
-        ...(options?.protectVideoMode ? { validateBeforeVideoSubmit: ready.assertCurrent } : {}),
+        ...(ready.protect ? { validateBeforeVideoSubmit: ready.assertCurrent } : {}),
     });
     const requestConfig = ready.request.call;
     const identity = { model: encodeGroupModel(requestConfig.groupId, requestConfig.model), scriptId: requestConfig.scriptId, script: requestConfig.script };

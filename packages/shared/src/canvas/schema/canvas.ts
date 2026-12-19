@@ -22,10 +22,13 @@ export type CanvasNodeImage = z.infer<typeof nodeImageSchema>;
 export const nodeTextSchema = z.object({ id: z.string(), status: nodeStatusSchema, errorDetails: z.string().optional(), content: z.string() });
 export type CanvasNodeText = z.infer<typeof nodeTextSchema>;
 const mediaKindSchema = z.enum(["image", "video", "audio"]);
+const mediaRoleSchema = z.enum(["reference", "firstFrame", "lastFrame", "previousVideo"]);
+export const videoReferenceRolesSchema = z.object({ firstFrame: z.string().min(1).optional(), lastFrame: z.string().min(1).optional(), previousVideo: z.string().min(1).optional() }).strict();
+export type CanvasVideoReferenceRoles = z.infer<typeof videoReferenceRolesSchema>;
 export const canvasMediaReferenceSchema = z.union([
-    z.object({ kind: mediaKindSchema, storageKey: z.string().min(1) }).strict(),
-    z.object({ kind: mediaKindSchema, url: z.string().min(1) }).strict(),
-]);
+    z.object({ kind: mediaKindSchema, storageKey: z.string().min(1), role: mediaRoleSchema.optional() }).strict(),
+    z.object({ kind: mediaKindSchema, url: z.string().min(1), role: mediaRoleSchema.optional() }).strict(),
+]).refine((reference) => reference.role === undefined || reference.role === "reference" || (reference.role === "previousVideo" ? reference.kind === "video" : reference.kind === "image"));
 export type CanvasMediaReference = z.infer<typeof canvasMediaReferenceSchema>;
 export const webVideoTaskSchema = z.object({
     projectId: z.string().min(1), nodeId: z.string().min(1), sourceId: z.string().min(1), runId: z.string().min(1), id: z.string().min(1),
@@ -77,6 +80,9 @@ export const nodeMetadataSchema = z.object({
     generateAudio: z.string().optional(),
     watermark: z.string().optional(),
     videoMode: z.string().optional(),
+    videoReferenceRoles: videoReferenceRolesSchema.optional(),
+    videoMuteVoice: z.boolean().nullable().optional(),
+    videoRequest: z.object({ prompt: z.string(), mode: z.enum(["reference", "frames"]), muteVoice: z.boolean().optional() }).strict().optional(),
     audioVoice: z.string().optional(),
     audioFormat: z.string().optional(),
     audioSpeed: z.string().optional(),

@@ -9,17 +9,21 @@ import { CanvasDialog } from "./canvas-dialog";
 import { ModelPicker } from "@workbench/components/model-picker";
 import { defaultConfig, defaultVideoReferenceMode, resolveModelForCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@workbench/stores/use-config-store";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
-import { fixedImageSize } from "@workbench/lib/media-size";
+import { fixedImageSize, inferVideoRatio, normalizeVideoSeconds, parseVideoResolution } from "@workbench/lib/media-size";
+import { videoExtensionChoices } from "@workbench/lib/video-relay";
+import { videoSettingsRelay } from "@workbench/components/video-settings-panel";
+import { videoReferencePreference } from "@workbench/services/api/usegoodai-video-references";
+import { imageReferenceLabel } from "@workbench/lib/image-reference-prompt";
 import { getNodeDefinition } from "@workbench/lib/canvas/node-registry";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
 import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
 import { CanvasPromptLibrary } from "./canvas-prompt-library";
 import { CanvasAudioSettingsPopover, type CanvasAudioSettingKey } from "./canvas-audio-settings-popover";
-import { CanvasPromptChipInput } from "./canvas-prompt-chip-input";
-import { buildNodeGenerationContext } from "./canvas-node-generation";
+import { CanvasPromptChipInput, stablePromptReferences } from "./canvas-prompt-chip-input";
+import { buildNodeGenerationContext, videoRoleLabels, videoRolesForNode } from "./canvas-node-generation";
 import { CanvasVideoSettingsPopover } from "./canvas-video-settings-popover";
 import { CanvasTextSettingsPopover } from "./canvas-text-settings-popover";
-import { type CanvasGenerationMode, type CanvasNodeData } from "@infinite-canvas/shared/canvas/schema/canvas";
+import { type CanvasGenerationMode, type CanvasNodeData, type CanvasVideoReferenceRoles } from "@infinite-canvas/shared/canvas/schema/canvas";
 import type { CanvasNodeContext, ReadonlyCanvasNode } from "@infinite-canvas/plugin-sdk";
 import { canvasApply, nodeStop } from "@infinite-canvas/plugin-sdk/builtin";
 import { hostActions } from "@workbench/lib/canvas/host-actions";
@@ -28,7 +32,7 @@ import { getPluginErrorMessage } from "@infinite-canvas/shared/plugins";
 import { buildNodeMentionReferences } from "@workbench/lib/canvas/canvas-resource-references";
 import { applyNodeConfigPatch } from "@workbench/lib/canvas/canvas-node-factory";
 import { isNodeGenerationStopped } from "@workbench/lib/canvas/confirm-node-stop";
-import { CanvasNodeReferenceBar } from "./canvas-node-reference-bar";
+import { CanvasNodeReferenceBar, type ReferenceRoleControls } from "./canvas-node-reference-bar";
 
 export type CanvasNodeGenerationMode = CanvasGenerationMode;
 
@@ -43,7 +47,7 @@ export function CanvasNodePromptPanel({ ctx, mode, onGenerate, onImageSettingsOp
     const { node, isGenerating: isRunning } = ctx;
     const nodes = ctx.getNodes();
     const connectedNodes = ctx.getUpstream();
-    const mentionReferences = buildNodeMentionReferences(node, nodes, ctx.getConnections(), ctx.scope);
+    const baseMentionReferences = buildNodeMentionReferences(node, nodes, ctx.getConnections(), ctx.scope);
     const globalConfig = useEffectiveConfig();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
@@ -55,12 +59,34 @@ export function CanvasNodePromptPanel({ ctx, mode, onGenerate, onImageSettingsOp
     const quantityInvalid = !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 15;
     const hasTextContent = mode === "text" && Boolean(node.metadata?.content);
     const hasImageContent = mode === "image" && Boolean(node.metadata?.storageKey || node.metadata?.content);
-    const canUseReferences = mentionReferences.some((reference) => reference.nodeId !== node.id && (mode === "audio" ? reference.kind === "text" : mode !== "text" || reference.kind === "text" || reference.kind === "image"));
+    const canUseReferences = baseMentionReferences.some((reference) => reference.nodeId !== node.id && (mode === "audio" ? reference.kind === "text" : mode !== "text" || reference.kind === "text" || reference.kind === "image"));
     const [prompt, setPrompt] = useState(node.metadata?.composerContent ?? node.metadata?.prompt ?? "");
     const [expanded, setExpanded] = useState(false);
     const pendingConfig = useRef<Promise<unknown> | undefined>(undefined);
-    const videoContext = mode === "video" ? buildNodeGenerationContext(node.id, nodes, ctx.getConnections(), prompt, ctx.scope, "render") : undefined;
-    const videoReferences = videoContext && { images: videoContext.imageCount, videos: videoContext.videoCount, audios: videoContext.audioCount };
+    const roles = mode === "video" ? node.metadata?.videoReferenceRoles : undefined;
+    const muteVoice = mode === "video" ? node.metadata?.videoMuteVoice : undefined;
+    const videoContext = mode === "video" ? buildNodeGenerationContext(node.id, nodes, ctx.getConnections(), prompt, ctx.scope, "render", roles) : undefined;
+    const videoReferences = videoContext && { images: videoContext.imageCount, videos: videoContext.videoCount, audios: videoContext.audioCount,
+        firstFrame: Boolean(videoContext.firstFrame), lastFrame: Boolean(videoContext.lastFrame), previousVideo: Boolean(videoContext.previousVideo),
+        muteVoice: typeof muteVoice === "boolean" ? muteVoice : undefined, videoDurations: [...videoContext.referenceVideos, ...(videoContext.previousVideo ? [videoContext.previousVideo] : [])].map((video) => video.durationMs), audioDurations: videoContext.referenceAudios.map((audio) => audio.durationMs) };
+    const extensionChoices = videoExtensionChoices(mode === "video" ? videoSettingsRelay(config).spec : undefined, `${parseVideoResolution(config.vquality)}p`, Number(normalizeVideoSeconds(config.videoSeconds)), inferVideoRatio(config.videoSize));
+    const legacyMode = videoContext ? videoReferencePreference(config, config.model, videoContext.imageCount).mode : undefined;
+    const legacyRoles: CanvasVideoReferenceRoles = legacyMode === "frames" && videoContext && videoContext.imageCount <= 2 && !videoContext.videoCount && !videoContext.audioCount
+        ? { ...(videoContext.referenceImages[0] ? { firstFrame: videoContext.referenceImages[0].id } : {}), ...(videoContext.referenceImages[1] ? { lastFrame: videoContext.referenceImages[1].id } : {}) } : {};
+    const unavailableRoles = (Object.keys(videoRoleLabels) as (keyof CanvasVideoReferenceRoles)[]).filter((role) => roles?.[role] && !extensionChoices[role]);
+    const roleIssue = videoContext?.videoRoleIssue ?? (unavailableRoles.length ? `当前规格未开放${unavailableRoles.map((role) => videoRoleLabels[role]).join("、")}，请调整用途。` : undefined);
+    const mentionReferences = roles && videoContext ? (() => {
+        const imageIds = videoContext.referenceImages.map((image) => image.id), videoIds = videoContext.referenceVideos.map((video) => video.id), audioIds = videoContext.referenceAudios.map((audio) => audio.id);
+        return baseMentionReferences.map((reference) => {
+            const role = videoRolesForNode(roles, reference.nodeId).map((key) => videoRoleLabels[key]).join("、");
+            if (role) return { ...reference, label: role };
+            const ids = reference.kind === "image" ? imageIds : reference.kind === "video" ? videoIds : reference.kind === "audio" ? audioIds : undefined;
+            if (!ids) return reference;
+            if (!ids.includes(reference.nodeId)) ids.push(reference.nodeId);
+            const index = ids.indexOf(reference.nodeId);
+            return { ...reference, label: reference.kind === "image" ? imageReferenceLabel(index) : `${reference.kind === "video" ? "参考视频" : "参考音频"} ${index + 1}` };
+        });
+    })() : baseMentionReferences;
     const report = (error: unknown) => {
         const detail = error instanceof ModelExecutionError ? error : error instanceof Error && error.cause instanceof ModelExecutionError ? error.cause : undefined;
         if (!ctx.scope.signal.aborted) void toast.error(detail?.message ?? getPluginErrorMessage(error), workbenchMessageOptions.error);
@@ -74,6 +100,26 @@ export function CanvasNodePromptPanel({ ctx, mode, onGenerate, onImageSettingsOp
         pendingConfig.current = write;
         void write.catch(report);
     };
+    const roleControls: ReferenceRoleControls | undefined = mode === "video" && (extensionChoices.roles || roles !== undefined) ? {
+        roles: roles ?? legacyRoles,
+        choices: extensionChoices,
+        issue: roleIssue,
+        onClear: () => onConfigChange(node.id, { videoReferenceRoles: {} }),
+        onChange: (sourceId, role) => { void (async () => {
+            try { await pendingConfig.current; } catch { return; }
+            const current = ctx.getNode(node.id);
+            if (!current || ctx.scope.signal.aborted) return;
+            const next = { ...(current.metadata?.videoReferenceRoles ?? legacyRoles) };
+            if (role === "reference") {
+                for (const key of videoRolesForNode(next, sourceId)) delete next[key];
+            } else if (next[role] === sourceId) delete next[role];
+            else next[role] = sourceId;
+            const currentPrompt = current.metadata?.composerContent ?? prompt;
+            const nextPrompt = current.metadata?.videoReferenceRoles === undefined ? stablePromptReferences(currentPrompt, baseMentionReferences) : currentPrompt;
+            if (nextPrompt !== currentPrompt) setPrompt(nextPrompt);
+            onConfigChange(node.id, { videoReferenceRoles: next, ...(nextPrompt !== currentPrompt ? { composerContent: nextPrompt } : {}) });
+        })(); },
+    } : undefined;
     const onStartReferenceSelection = (nodeId: string) => { void hostActions.nodeSelectReferences({ nodeId }, ctx.scope.signal).catch(report); };
     const onDisconnectReference = (fromNodeId: string, toNodeId: string) => {
         const ids = ctx.getConnections().filter((edge) => edge.fromNodeId === fromNodeId && edge.toNodeId === toNodeId).map((edge) => edge.id);
@@ -87,17 +133,31 @@ export function CanvasNodePromptPanel({ ctx, mode, onGenerate, onImageSettingsOp
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [node.id]);
 
+    // 外部 Agent 更新当前草稿时刷新面板，同时等待尚未完成的本地输入写入。
+    useEffect(() => {
+        if (mode !== "video") return;
+        let active = true;
+        const pending = pendingConfig.current;
+        void Promise.resolve(pending).then(() => {
+            if (!active || pending !== pendingConfig.current) return;
+            const current = ctx.getNode(node.id);
+            if (current) setPrompt(current.metadata?.composerContent ?? current.metadata?.prompt ?? "");
+        }).catch(() => {});
+        return () => { active = false; };
+    }, [node.id, node.metadata?.composerContent, mode]);
+
     const updatePrompt = (value: string) => {
         setPrompt(value);
         onConfigChange(node.id, { composerContent: value });
     };
 
     const submit = async () => {
-        const text = prompt;
-        if ((!text && !canUseReferences) || isRunning) return;
+        if (isRunning) return;
         if (quantityInvalid) { toast.error("单批生成数量应为 1–15，请调整后再生成。", workbenchMessageOptions.error); return; }
         try { await pendingConfig.current; } catch { return; }
         if (ctx.scope.signal.aborted) return;
+        const text = mode === "video" ? ctx.getNode(node.id)?.metadata?.composerContent ?? prompt : prompt;
+        if (!text && !canUseReferences) return;
         void onGenerate(text).catch((error) => {
             if (!isNodeGenerationStopped(error)) report(error);
         });
@@ -118,10 +178,11 @@ export function CanvasNodePromptPanel({ ctx, mode, onGenerate, onImageSettingsOp
             onPointerDown={(event) => event.stopPropagation()}
             onWheel={(event) => event.stopPropagation()}
         >
-            <CanvasNodeReferenceBar nodeId={node.id} scope={ctx.scope} nodes={nodes} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection} />
+            <CanvasNodeReferenceBar nodeId={node.id} scope={ctx.scope} nodes={nodes} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection} roleControls={roleControls} />
             <CanvasPromptChipInput
                 value={prompt}
                 references={mentionReferences}
+                stableReferences={roles !== undefined}
                 onChange={updatePrompt}
                 onSubmit={submit}
                 className="thin-scrollbar h-40 w-full cursor-text resize-none rounded-xl px-3 py-2 text-sm leading-5 outline-none"
@@ -151,7 +212,8 @@ export function CanvasNodePromptPanel({ ctx, mode, onGenerate, onImageSettingsOp
                     ) : mode === "video" ? (
                         <>
                             <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="video" onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
-                            <CanvasVideoSettingsPopover config={config} references={videoReferences} referenceImages={videoContext?.referenceImages} buttonClassName="!h-10 !max-w-[220px] !justify-start !rounded-full !px-3" onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
+                            <CanvasVideoSettingsPopover config={config} references={videoReferences} referenceImages={videoContext?.referenceImages} buttonClassName="!h-10 !max-w-[220px] !justify-start !rounded-full !px-3" onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))}
+                                roleSettings={{ explicit: roles !== undefined, restoreMode: () => onConfigChange(node.id, { videoReferenceRoles: undefined }), muteVoice, setMuteVoice: (value) => onConfigChange(node.id, { videoMuteVoice: value }) }} />
                         </>
                     ) : mode === "audio" ? (
                         <>
@@ -188,10 +250,11 @@ export function CanvasNodePromptPanel({ ctx, mode, onGenerate, onImageSettingsOp
             </div>
             <CanvasDialog title="编辑提示词" open={expanded} width={760} onClose={() => setExpanded(false)}>
                 <div data-canvas-no-zoom className="pt-2" onWheelCapture={(event) => event.stopPropagation()}>
-                    <CanvasNodeReferenceBar nodeId={node.id} scope={ctx.scope} nodes={nodes} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={(nodeId) => { setExpanded(false); onStartReferenceSelection?.(nodeId); }} />
+                    <CanvasNodeReferenceBar nodeId={node.id} scope={ctx.scope} nodes={nodes} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={(nodeId) => { setExpanded(false); onStartReferenceSelection?.(nodeId); }} roleControls={roleControls} />
                     <CanvasPromptChipInput
                         value={prompt}
                         references={mentionReferences}
+                        stableReferences={roles !== undefined}
                         onChange={updatePrompt}
                         className="thin-scrollbar h-[52dvh] min-h-80 w-full cursor-text overflow-y-auto rounded-xl border p-4 text-[15px] leading-6 outline-none"
                         style={{ background: "transparent", borderColor: theme.toolbar.border, color: theme.node.text }}

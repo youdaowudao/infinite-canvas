@@ -13,13 +13,16 @@ import { computeMediaSize } from "../src/lib/media-size";
 const root = "https://provider.example/gateway";
 const imageUrl = "https://cdn.example/reference.png";
 const lastImageUrl = "https://cdn.example/last.png";
+const webpUrl = "https://cdn.example/reference.webp";
 const videoUrl = "https://cdn.example/result.mp4";
+const previousVideoUrl = "https://cdn.example/previous.mp4";
 const audioUrl = "https://cdn.example/audio.mp3";
 const imageData = "data:image/png;base64,AA==";
 const videoData = "data:video/mp4;base64,AA==";
 const audioData = "data:audio/wav;base64,AA==";
 const imageBlob = new Blob(["image"], { type: "image/png" });
 const lastImageBlob = new Blob(["last image"], { type: "image/png" });
+const webpBlob = new Blob(["webp image"], { type: "image/webp" });
 const videoBlob = new Blob(["video"], { type: "video/mp4" });
 const audioBlob = new Blob(["audio"], { type: "audio/mpeg" });
 const bearer = { Authorization: "Bearer test-key" };
@@ -41,6 +44,9 @@ type Input = {
     images?: string[];
     videos?: string[];
     audios?: string[];
+    firstFrame?: string;
+    lastFrame?: string;
+    previousVideo?: string;
     messages?: unknown[];
     taskId?: string;
     options?: Record<string, unknown>;
@@ -107,15 +113,15 @@ async function checkCase(script: CallScript, sample: Case) {
                 },
                 onDelta: (text: string) => deltas.push(text),
                 toBlob: async (source: string) => {
-                    assert.ok([imageUrl, lastImageUrl, imageData, "blob:image", videoUrl, audioUrl].includes(source), "未知参考素材");
-                    return source === videoUrl ? videoBlob : source === audioUrl ? audioBlob : source === lastImageUrl ? lastImageBlob : imageBlob;
+                    assert.ok([imageUrl, lastImageUrl, webpUrl, imageData, "blob:image", videoUrl, audioUrl].includes(source), "未知参考素材");
+                    return source === videoUrl ? videoBlob : source === audioUrl ? audioBlob : source === lastImageUrl ? lastImageBlob : source === webpUrl ? webpBlob : imageBlob;
                 },
                 toDataUrl: async (source: string) => {
                     assert.ok([imageUrl, lastImageUrl, imageData, "blob:image", "blob:video", "blob:audio"].includes(source), "未知素材输入");
                     return source === "blob:video" ? videoData : source === "blob:audio" ? audioData : imageData;
                 },
                 toPublicUrl: async (source: string) => {
-                    assert.ok([imageUrl, lastImageUrl, videoUrl, audioUrl].includes(source), "未知公开素材");
+                    assert.ok([imageUrl, lastImageUrl, videoUrl, audioUrl, previousVideoUrl].includes(source), "未知公开素材");
                     return source;
                 },
                 markdownImages: (text: string) => {
@@ -880,6 +886,17 @@ fixtures.find((fixture) => fixture.id === "openai-image")!.cases.push(
     },
 );
 
+const museImageFields = { model: "muse-image-2.0", prompt: "测试提示词", n: 1, output_format: "png" };
+const museImageForm = [["model", "muse-image-2.0"], ["prompt", "测试提示词"], ["n", "1"], ["output_format", "png"], ["size", "768x1024"], ["response_format", "b64_json"]];
+fixtures.find((fixture) => fixture.id === "openai-image")!.cases.push(
+    ...[undefined, "1280x720"].map((size): Case => ({ name: `Muse 文生图 ${size ?? "自动尺寸"}`, input: { model: "muse-image-2.0", options: { size, quality: "auto", background: undefined } },
+        steps: [{ method: "post", url: root + "/v1/images/generations", headers: bearer, data: { ...museImageFields, ...(size ? { size } : {}), response_format: "b64_json" }, response: { data: [{ url: imageUrl }] } }], result: [{ url: imageUrl }] })),
+    { name: "Muse 单图编辑按实际像素提交", input: { model: "muse-image-2.0", images: [imageUrl], options: { size: "768x1024", quality: "auto", background: undefined } },
+        steps: [{ method: "post", url: root + "/v1/images/edits", headers: bearer, data: [...museImageForm, ["image", imageFile]], response: { data: [{ b64_json: "AA==" }] } }], result: [{ b64_json: "AA==" }] },
+    { name: "Muse 十图编辑保留文件 MIME 与参考顺序", input: { model: "muse-image-2.0", images: [...Array(9).fill(imageUrl), webpUrl], options: { size: "768x1024", quality: "auto", background: undefined } },
+        steps: [{ method: "post", url: root + "/v1/images/edits", headers: bearer, data: [...museImageForm, ...Array(9).fill(["image[]", imageFile]), ["image[]", { name: "ref.png", type: "image/webp", text: "webp image" }]], response: { data: [{ b64_json: "AA==" }] } }], result: [{ b64_json: "AA==" }] },
+);
+
 const useGoodAIBody = { model: "test-model", prompt: "测试提示词", seconds: 6, resolution: "720p", aspect_ratio: "16:9" };
 const useGoodAIQuery = { method: "get", url: root + "/v1/videos/task-1", headers: bearer };
 fixtures.push({
@@ -899,6 +916,12 @@ fixtures.push({
         { name: "显式首尾帧不混用参考音视频", input: { images: [imageUrl], videos: [videoUrl] }, steps: [], error: /SCRIPT_VIDEO_REFERENCES_UNSUPPORTED/ },
         { name: "首尾帧采用独立字段", input: { images: [imageUrl, lastImageUrl] },
             steps: [{ method: "post", url: root + "/v1/videos", headers: bearer, data: { ...useGoodAIBody, first_frame: imageUrl, last_frame: lastImageUrl }, response: { id: "task-1" } }], result: { id: "task-1" } },
+        { name: "独立尾帧不会成为首帧", input: { lastFrame: lastImageUrl, options: { mode: "reference" } },
+            steps: [{ method: "post", url: root + "/v1/videos", headers: bearer, data: { ...useGoodAIBody, last_frame: lastImageUrl }, response: { id: "task-1" } }], result: { id: "task-1" } },
+        { name: "独立首尾帧混合普通参考、续写及显式 false", input: { firstFrame: "blob:image", lastFrame: lastImageUrl, images: [imageUrl], videos: [videoUrl], audios: [audioUrl], previousVideo: previousVideoUrl, options: { mode: "reference", muteVoice: false } },
+            steps: [{ method: "post", url: root + "/v1/videos", headers: bearer, data: { ...useGoodAIBody, first_frame: imageData, last_frame: lastImageUrl, images: [imageUrl], videos: [videoUrl], audios: [audioUrl], previous_video: { video_url: previousVideoUrl }, mute_voice: false }, response: { id: "task-1" } }], result: { id: "task-1" } },
+        { name: "单独续写及人物静音 true", input: { previousVideo: previousVideoUrl, options: { mode: "reference", muteVoice: true } },
+            steps: [{ method: "post", url: root + "/v1/videos", headers: bearer, data: { ...useGoodAIBody, previous_video: { video_url: previousVideoUrl }, mute_voice: true }, response: { id: "task-1" } }], result: { id: "task-1" } },
         { name: "受理不确定回传原主站任务号，只查询原单", steps: [{
             method: "post", url: root + "/v1/videos", headers: bearer, data: useGoodAIBody,
             response: Object.assign(new Error("503"), { response: { status: 503, data: { error: {

@@ -4,6 +4,7 @@ import { storage } from "@workbench/services/storage/runtime";
 import { PluginError } from "@infinite-canvas/shared/plugins";
 import { nanoid } from "nanoid";
 import { createImageThumbnail } from "@workbench/lib/image-thumbnail";
+import { imageMimeType } from "@infinite-canvas/model-runtime/image-data";
 
 export type UploadedImage = {
     url: string;
@@ -41,7 +42,10 @@ export async function resolveImageInput(input: string | Blob, options?: ImageRea
     const asset = storedAssetFromUrl(input);
     if (asset?.collection === "images") return { storageKey: asset.key, url: input };
     try {
-        return { blob: await fetchImageBlob(input, options) };
+        const blob = await fetchImageBlob(input, options);
+        const mimeType = await imageMimeType(new Uint8Array(await blob.slice(0, 12).arrayBuffer()));
+        throwIfAborted(options?.signal);
+        return { blob: mimeType && mimeType !== blob.type ? blob.slice(0, blob.size, mimeType) : blob };
     } catch (error) {
         if (options?.signal?.aborted || isNamedError(error, IMAGE_RESPONSE_ERROR) || isNamedError(error, IMAGE_TIMEOUT_ERROR) || !/^https?:\/\//i.test(input)) throw error;
         const meta = await loadImageMeta(input, options, IMAGE_REMOTE_LOAD_TIMEOUT_MS);

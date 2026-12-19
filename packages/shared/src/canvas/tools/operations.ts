@@ -36,6 +36,7 @@ function textNodeOp(input: { id?: string; text?: string; title?: string; width?:
 /** 创建目标节点，将指定的参考素材直接连入该节点。 */
 function generationFlowOps(input: Record<string, unknown>, state: CanvasSnapshot | null, createId: () => string) {
     const mode = generationMode(input.mode);
+    if (mode !== "video" && (input.videoReferenceRoles !== undefined || input.videoMuteVoice !== undefined)) throw new Error("素材角色及人物静音仅适用于视频生成");
     const id = `${mode}-${createId()}`;
     const prompt = String(input.prompt || "");
     const referenceNodeIds = (input.referenceNodeIds ?? []) as string[];
@@ -50,6 +51,7 @@ function generationFlowOps(input: Record<string, unknown>, state: CanvasSnapshot
         generateAudio: input.generateAudio,
         watermark: input.watermark,
         videoMode: input.videoMode,
+        ...(mode === "video" ? { videoReferenceRoles: input.videoReferenceRoles, videoMuteVoice: input.videoMuteVoice } : {}),
         audioVoice: input.audioVoice,
         audioFormat: input.audioFormat,
         audioSpeed: input.audioSpeed,

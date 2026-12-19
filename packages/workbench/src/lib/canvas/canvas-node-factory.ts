@@ -37,13 +37,13 @@ export function audioMetadata(audio: UploadedFile): CanvasNodeMetadata {
     return { content: audio.url, storageKey: audio.storageKey, status: "success", bytes: audio.bytes, mimeType: audio.mimeType || "audio/mpeg", durationMs: audio.durationMs };
 }
 
-export function canvasMediaReferences(kind: CanvasMediaReference["kind"], items: readonly { storageKey?: string; url?: string; dataUrl?: string }[]): CanvasMediaReference[] {
+export function canvasMediaReferences(kind: CanvasMediaReference["kind"], items: readonly { storageKey?: string; url?: string; dataUrl?: string }[], role?: CanvasMediaReference["role"]): CanvasMediaReference[] {
     const references: CanvasMediaReference[] = [];
     for (const item of items) {
-        if (item.storageKey) references.push({ kind, storageKey: item.storageKey });
+        if (item.storageKey) references.push({ kind, storageKey: item.storageKey, ...(role ? { role } : {}) });
         else {
             const url = item.url || item.dataUrl;
-            if (url) references.push({ kind, url });
+            if (url) references.push({ kind, url, ...(role ? { role } : {}) });
         }
     }
     return references;

@@ -15,7 +15,7 @@ import { toast } from "sonner";
 import { ModelIcon } from "@workbench/components/model-icon";
 import { workbenchMessageOptions } from "@workbench/components/ui/sonner";
 import { network } from "@workbench/services/network/runtime";
-import { defaultCallScriptId, defaultUseGoodAIScriptId, detectChannelModel, detectUseGoodAIModel, isNanoBananaModel, normalizeUseGoodAIModel, normalizeUseGoodAINanoModel, refreshUseGoodAINanoPurpose, refreshUseGoodAIVideoModel } from "@workbench/lib/model-utils";
+import { cachedUseGoodAIVideoSpec, preserveRecoveredVideoSpec, recoveredVideoSpecs, defaultCallScriptId, defaultUseGoodAIScriptId, detectChannelModel, detectUseGoodAIModel, isNanoBananaModel, normalizeUseGoodAIModel, normalizeUseGoodAINanoModel, refreshUseGoodAINanoPurpose, refreshUseGoodAIVideoModel } from "@workbench/lib/model-utils";
 import { channels } from "@workbench/services/channels/runtime";
 import { channelWrites, createModelGroup, useConfigStore } from "@workbench/stores/use-config-store";
 import { callScriptsLoaded, listCallScripts, useCallScriptStore } from "@workbench/stores/use-call-script-store";
@@ -91,7 +91,10 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel }: {
         const active = current.groups.find((item) => item.id === groupId);
         if (!active) return;
         const refreshed = active.models.map((original) => {
-            if ((publicSite || localSite) && isNanoBananaModel(original.name) && (!videoComplete || unverifiedVideo?.has(original.name))) return original;
+            const incomplete = !videoComplete || !videoModels || unverifiedVideo?.has(original.name);
+            if (publicSite && (!catalogNames || incomplete) && cachedUseGoodAIVideoSpec(original)) return preserveRecoveredVideoSpec(original);
+            if ((publicSite || localSite) && isNanoBananaModel(original.name) && incomplete) return original;
+            if (publicSite && catalogNames && videoModels && !incomplete) recoveredVideoSpecs.set(original, videoModels.get(original.name) ?? null);
             const listed = callScriptsLoaded && catalogNames?.includes(original.name);
             if (listed && (publicSite || localSite)) {
                 const next = refreshUseGoodAINanoPurpose(original, videoModels, customScripts, localSite);
@@ -138,6 +141,7 @@ export function ChannelEditorPanel({ channel, groupId, onChange, newChannel }: {
             }))];
             if (controller.signal.aborted) return;
             if (!models.length) {
+                if (publicSite && videoComplete && videoModels) addModels([], videoModels, models, unverifiedVideo, videoComplete);
                 toast.info("未获取到可用模型", workbenchMessageOptions.info);
             } else if (models.length > 5) {
                 if (publicSite || localSite) addModels([], videoModels, models, unverifiedVideo, videoComplete);

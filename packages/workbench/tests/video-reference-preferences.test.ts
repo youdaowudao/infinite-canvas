@@ -7,13 +7,14 @@ const axiosPackage = createRequire(new URL("../../model-runtime/package.json", i
 const { default: axios } = await import(new URL("./index.js", pathToFileURL(axiosPackage)).href);
 import { beforeEach, test } from "node:test";
 import { createMemoryStorage } from "./helpers/storage";
-import { initializeStorage } from "../src/services/storage/runtime";
+import { initializeStorage, storage } from "../src/services/storage/runtime";
 import { initializeNetwork } from "../src/services/network/runtime";
 import { initializeChannels } from "../src/services/channels/runtime";
 import { initializeModels } from "../src/services/api/models/runtime";
 import { videoReferenceChoices, videoScriptMismatch, videoCatalogMismatch } from "../src/lib/video-relay";
 import { validateUseGoodAIReferences } from "../src/services/api/usegoodai-reference-validation";
 import type { VideoRelaySpec } from "@infinite-canvas/shared/channels";
+import { museVideoSpec } from "./helpers/muse-video";
 
 initializeStorage(createMemoryStorage());
 initializeNetwork({ kind: "browser", url: (url) => url });
@@ -274,4 +275,123 @@ test("已知Base64与用途冲突在准备阶段拒绝，普通参考的许可�
     value.videoMode = "reference";
     await assert.doesNotReject(prepareVideoGeneration(value, "test", [inlineImage], { protectVideoMode: true, strictVideoMode: true }));
     assert.equal(submissions, before);
+});
+
+test("真实浏览器适配器将混参和续写原件按稳定索引上传，尾帧及静音 false 正确提交", async (t) => {
+    const { createBrowserModels } = await import("../src/services/api/models/browser");
+    const value = config();
+    value.channels[0].groups[0].models[0].videoSpec = museVideoSpec;
+    value.videoSeconds = "4";
+    value.size = "21:9";
+    const media = [{ id: "video", name: "video.mp4", type: "video/mp4", storageKey: "test-video-local" },
+        { id: "audio", name: "audio.mp3", type: "audio/mpeg", storageKey: "test-audio-local" },
+        { id: "previous", name: "previous.mp4", type: "video/mp4", storageKey: "test-previous-local" }];
+    for (const item of media) await storage.media.setItem(item.storageKey, new Blob([item.id], { type: item.type }));
+    const root = "https://api.usegoodai.com/v1/media/uploads";
+    const expires = "2099-01-01T00:00:00Z";
+    const files = (confirmed: boolean) => media.map((item, index) => ({ upload_id: `file-${index}`, index: index + 1, state: confirmed ? "confirmed" : "pending",
+        ...(confirmed ? { get_url: `https://storage.example.com/${item.id}` } : { put: { method: "PUT", url: `https://storage.example.com/put-${index}`, headers: { "Content-Type": item.type, "If-None-Match": "*" }, expires_at: expires } }) }));
+    const puts: string[] = [];
+    t.mock.method(globalThis, "fetch", async (url: string, request?: RequestInit) => {
+        if (url === root) {
+            assert.deepEqual(JSON.parse(request!.body as string).files, media.map((item) => ({ content_type: item.type, size_bytes: item.id.length })));
+            return new Response(JSON.stringify({ batch_id: "batch", state: "pending", upload_before: expires, read_until: expires, files: files(false) }));
+        }
+        if (url === root + "/batch/complete") return new Response(JSON.stringify({ batch_id: "batch", state: "ready", upload_before: expires, read_until: expires, files: files(true) }));
+        assert.equal(request?.method, "PUT");
+        puts.push(await (request?.body as Blob).text());
+        return new Response(null, { status: 200 });
+    });
+    let marked = false, posts = 0;
+    t.mock.method(axios, "request", async (request: any) => {
+        posts++;
+        assert.equal(marked, true);
+        assert.deepEqual(request.data, { model: "test-video", prompt: "test", seconds: 4, resolution: "720p", aspect_ratio: "21:9", last_frame: "data:image/png;base64,YQ==",
+            images: ["https://example.com/reference.png"], videos: ["https://storage.example.com/video"], audios: ["https://storage.example.com/audio"], previous_video: { video_url: "https://storage.example.com/previous" }, mute_voice: false });
+        assert.equal(request.transformRequest[0](request.data), JSON.stringify(request.data));
+        return { data: { id: "test-task" }, status: 200, headers: {}, config: {} };
+    });
+    const prepared = await prepareVideoGeneration(value, "test", [{ ...image, url: "https://example.com/reference.png" }], {
+        lastFrame: { ...image, url: "data:image/png;base64,YQ==" }, videos: [media[0]], audios: [media[1]], previousVideo: media[2], muteVoice: false,
+    });
+    await createBrowserModels().createVideoTask(prepared.request, { validateBeforeVideoSubmit: prepared.assertCurrent,
+        onReferenceUpload: async (digests) => { assert.equal(digests.length, 3); return { id: "client-batch", resume: false }; }, beforeSubmit: async () => { marked = true; } });
+    assert.deepEqual(puts, ["video", "audio", "previous"]);
+    assert.equal(posts, 1);
+});
+
+test("主站最终 JSON 字节上限在标记前检查，最新目录收窄后零 POST", async (t) => {
+    const { createBrowserModels } = await import("../src/services/api/models/browser");
+    let posts = 0;
+    t.mock.method(axios, "request", async () => { posts++; return { data: { id: "unexpected" }, status: 200, headers: {}, config: {} }; });
+    const value = config();
+    value.channels[0].groups[0].models[0].videoSpec = { ...museVideoSpec, max_create_body_bytes: 32 };
+    const imageInline = { ...image, url: "data:image/png;base64,YQ==" };
+    const prepared = await prepareVideoGeneration(value, "测试", [], { lastFrame: imageInline, muteVoice: false });
+    let marked = false;
+    await assert.rejects(createBrowserModels().createVideoTask(prepared.request, { validateBeforeVideoSubmit: prepared.assertCurrent, beforeSubmit: async () => { marked = true; } }), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
+    assert.equal(marked, false);
+    value.channels[0].groups[0].models[0].videoSpec = museVideoSpec;
+    const ready = await prepareVideoGeneration(value, "测试", [], { lastFrame: imageInline, muteVoice: false });
+    await assert.rejects(createBrowserModels().createVideoTask(ready.request, { validateBeforeVideoSubmit: ready.assertCurrent, beforeSubmit: async () => {
+        marked = true;
+        const group = value.channels[0].groups[0];
+        const latest = { ...museVideoSpec, combinations: museVideoSpec.combinations.map((combo) => ({ ...combo, references: { ...combo.references, allow_mute_voice: false } })) };
+        useConfigStore.setState({ config: { ...value, channels: [{ ...value.channels[0], groups: [{ ...group, models: [{ ...group.models[0], videoSpec: latest }] }] }] } });
+    } }), { code: "SCRIPT_REFERENCE_UPLOAD_FAILED" });
+    assert.equal(marked, true);
+    assert.equal(posts, 0);
+});
+
+test("明确新角色与静音 false 须有有效目录和内置通用脚本", async () => {
+    catalog = new Map();
+    const unknown = config("usegoodai-video", false);
+    await assert.rejects(prepareVideoGeneration(unknown, "test", [], { muteVoice: false }), { code: "MODEL_PARAMETER_INVALID" });
+    const legacy = config();
+    await assert.rejects(prepareVideoGeneration(legacy, "test", [], { lastFrame: image }), { code: "MODEL_PARAMETER_INVALID" });
+    const custom = config("grok-video-generations", false);
+    await assert.rejects(prepareVideoGeneration(custom, "test", [], { muteVoice: false }), { code: "MODEL_PARAMETER_INVALID" });
+});
+
+
+test("同连接不完整目录保留按需恢复规格，明确撤销后准备与待提交请求均拒绝", async () => {
+    const { cachedUseGoodAIVideoSpec, preserveRecoveredVideoSpec, recoveredVideoSpecs } = await import("../src/lib/model-utils");
+    catalog = new Map([["test-video", museVideoSpec]]);
+    const value = config("usegoodai-video", false);
+    const model = value.channels[0].groups[0].models[0];
+    const options = { muteVoice: false, lastFrame: image };
+    const ready = await prepareVideoGeneration(value, "test", [], options);
+    assert.deepEqual(cachedUseGoodAIVideoSpec(model), museVideoSpec);
+    const preserved = preserveRecoveredVideoSpec(model);
+    assert.deepEqual(preserved.videoSpec, museVideoSpec);
+    recoveredVideoSpecs.set(model, null);
+    catalog = new Map();
+    assert.throws(ready.assertCurrent, { code: "MODEL_PARAMETER_INVALID" });
+    await assert.rejects(prepareVideoGeneration(value, "test", [], options), { code: "MODEL_PARAMETER_INVALID" });
+});
+
+test("续写源的已知时长也遵守目录输入视频总时长", async () => {
+    const value = config("usegoodai-video", false);
+    const row = museVideoSpec.combinations[1];
+    catalog = new Map([["test-video", { ...museVideoSpec, combinations: [{ ...row, references: { ...row.references, upstream_duration_limits: { video_total_max_seconds: 10 } } }] }]]);
+    await assert.rejects(prepareVideoGeneration(value, "test", [], {
+        videos: [{ id: "ref", name: "ref", type: "video/mp4", url: "https://example.invalid/a.mp4", durationMs: 6000 }],
+        previousVideo: { id: "previous", name: "previous", type: "video/mp4", url: "https://example.invalid/b.mp4", durationMs: 6000 },
+    }), { code: "MODEL_PARAMETER_INVALID" });
+});
+
+
+test("直接浏览器视频适配器拒绝无效实际比例且零提交", async (t) => {
+    const { createBrowserModels } = await import("../src/services/api/models/browser");
+    const value = config();
+    value.channels[0].groups[0].models[0].videoSpec = museVideoSpec;
+    value.size = "21:9";
+    const prepared = await prepareVideoGeneration(value, "test", [], { muteVoice: false });
+    let marked = 0, posts = 0;
+    t.mock.method(axios, "request", async () => { posts++; throw new Error("无效比例不能提交"); });
+    for (const ratio of ["0:9", "-1:9", "1.5:9", "abc"]) {
+        await assert.rejects(createBrowserModels().createVideoTask({ ...prepared.request, options: { ...prepared.request.options, ratio } }, { beforeSubmit: async () => { marked++; } }), { code: "MODEL_PARAMETER_INVALID" });
+    }
+    assert.equal(marked, 0);
+    assert.equal(posts, 0);
 });

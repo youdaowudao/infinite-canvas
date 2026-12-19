@@ -9,8 +9,8 @@ import { downloadImageTask, IMAGE_TASK_POLL_MS, imageRetryAfter, isUseGoodAIImag
 
 export type ModelAction = "image" | "image-query" | "audio" | "text" | "video" | "video-query";
 export type SavedCallScripts = { scripts: CallScript[]; removedBuiltinIds: string[]; pluginScripts: CallScript[] };
-export type ModelInputs = Pick<ScriptArgs, "images" | "videos" | "audios" | "messages">;
-export type ModelRun = Pick<ScriptArgs, "prompt" | "options" | "signal" | "onDelta" | "onUpstream"> & {
+export type ModelInputs = Pick<ScriptArgs, "images" | "videos" | "audios" | "firstFrame" | "lastFrame" | "previousVideo" | "messages">;
+export type ModelRun = Pick<ScriptArgs, "prompt" | "options" | "signal" | "onDelta" | "onUpstream" | "beforeVideoSubmit"> & {
     action: ModelAction;
     call: { scriptId: string; script: string };
     config: ModelExecutionConfig;
@@ -112,6 +112,7 @@ export async function executeModel<A extends ModelAction>(run: ModelRun & { acti
             signal,
             onDelta,
             onUpstream: run.onUpstream,
+            beforeVideoSubmit: run.beforeVideoSubmit,
             taskId: action === "video-query" ? run.taskId : undefined,
         }, host);
     } catch (error) {

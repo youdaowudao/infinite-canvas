@@ -6,6 +6,7 @@ import { matchingVideoCombinations, normalizeUseGoodAIVideoMode, normalizeVideoM
 import { videoRelaySpecSchema } from "@infinite-canvas/shared/channels";
 import type { VideoRelaySpec } from "@infinite-canvas/shared/channels";
 import type { VideoModelRequest } from "@infinite-canvas/shared/model-execution";
+import { museVideoSpec } from "./helpers/muse-video";
 
 const root = "https://api.usegoodai.com/v1/media/uploads";
 const files = [new Blob(["video"], { type: "video/mp4" }), new Blob(["audio"], { type: "audio/mpeg" })];
@@ -306,4 +307,37 @@ test("目录约束已声明的完整与部分规格，未声明的能力可尝�
     const threeImages = { ...continuous, combinations: continuous.combinations.map((combo) => ({ ...combo, references: { max_images: 3 } })) };
     assert.equal(videoCatalogMismatch(threeImages, "720p", 3, images, normalizeUseGoodAIVideoMode("auto")), undefined);
     assert.match(videoCatalogMismatch(threeImages, "720p", 3, images, normalizeUseGoodAIVideoMode("frames"))!, /参考素材/);
+});
+
+test("Muse 实际组合独立角色、纯音频和 26/31 素材配额", () => {
+    const noVideo = { images: 18, videos: 0, audios: 5, firstFrame: true, lastFrame: true, previousVideo: true, muteVoice: false };
+    const withVideo = { ...noVideo, videos: 5 };
+    const check = (counts: typeof noVideo) => matchingVideoCombinations(museVideoSpec, "720p", 4, counts, "reference", true, "21:9");
+    assert.deepEqual(check(noVideo), [museVideoSpec.combinations[0]]);
+    assert.deepEqual(check(withVideo), [museVideoSpec.combinations[1]]);
+    for (const counts of [{ ...noVideo, images: 19 }, { ...withVideo, videos: 6 }, { ...withVideo, audios: 6 }]) assert.equal(check(counts).length, 0);
+    const base = { images: 0, videos: 0, audios: 0 };
+    assert.equal(matchingVideoCombinations(museVideoSpec, "720p", 4, { ...base, lastFrame: true }).length, 1);
+    assert.equal(matchingVideoCombinations(museVideoSpec, "720p", 4, { ...base, audios: 5 }).length, 1);
+    assert.equal(matchingVideoCombinations(museVideoSpec, "720p", 4, { ...base, previousVideo: true }).length, 1);
+    for (const field of ["allow_frames_with_references", "allow_last_frame_without_first", "allow_previous_video", "allow_mute_voice"] as const) {
+        const catalog = { ...museVideoSpec, combinations: museVideoSpec.combinations.map((combo) => ({ ...combo, references: { ...combo.references, [field]: undefined } })) };
+        const counts = field === "allow_last_frame_without_first" ? { ...base, lastFrame: true } : noVideo;
+        assert.equal(matchingVideoCombinations(catalog, "720p", 4, counts).length, 0);
+    }
+    const legacy = { ...museVideoSpec, combinations: [{ ...museVideoSpec.combinations[0], references: { ...museVideoSpec.combinations[0].references, max_images: 1, count_frames_as_images: false } }] };
+    assert.equal(matchingVideoCombinations(legacy, "720p", 4, { ...base, images: 1, firstFrame: true, lastFrame: true }).length, 1);
+});
+
+test("指定帧与普通图的 Base64 字节共享同一行，比例及已有时长限制生效", () => {
+    const row = museVideoSpec.combinations[0];
+    const restricted = { ...museVideoSpec, combinations: [{ ...row, required_aspect_ratios: ["16:9"], references: { ...row.references, image_base64_max_bytes: 2, base64_total_max_bytes: 3 } }] };
+    const frame = "data:image/png;base64,AAA=";
+    assert.doesNotThrow(() => validateUseGoodAIReferences(restricted, ["data:image/png;base64,AA=="], 0, 0, options, true, { lastFrame: frame }));
+    assert.throws(() => validateUseGoodAIReferences(restricted, [frame], 0, 0, options, true, { lastFrame: frame }), { code: "SCRIPT_REFERENCE_IMAGE_LIMIT" });
+    assert.throws(() => validateUseGoodAIReferences(restricted, [], 0, 0, { ...options, ratio: "21:9" }, true), { code: "MODEL_PARAMETER_INVALID" });
+    const duration = { ...museVideoSpec, combinations: [{ ...museVideoSpec.combinations[1], references: { ...museVideoSpec.combinations[1].references, upstream_duration_limits: { video_min_seconds: 4, video_max_seconds: 10, video_total_max_seconds: 12, audio_total_max_seconds: 5 } } }] };
+    const counts = { images: 0, videos: 2, audios: 1, videoDurations: [7000, 7000], audioDurations: [1000] };
+    assert.match(videoCatalogMismatch(duration, "720p", 6, counts)!, /合计最多 12 秒/);
+    assert.equal(videoCatalogMismatch(duration, "720p", 6, { ...counts, videoDurations: [7000, undefined] }), undefined);
 });

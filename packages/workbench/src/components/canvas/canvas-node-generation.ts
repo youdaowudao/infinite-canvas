@@ -3,7 +3,8 @@ import type { AiTextMessage } from "@infinite-canvas/shared/model-execution";
 import { imageReferenceLabel } from "@workbench/lib/image-reference-prompt";
 import type { ReferenceImage } from "@workbench/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@workbench/types/media";
-import { CanvasNodeType } from "@infinite-canvas/shared/canvas/schema/canvas";
+import { CanvasNodeType, type CanvasVideoReferenceRoles } from "@infinite-canvas/shared/canvas/schema/canvas";
+import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import { parseComposerTokens } from "@infinite-canvas/shared/canvas/config-references";
 import type { ReadonlyCanvasNode, ReadonlyCanvasConnection } from "@infinite-canvas/plugin-sdk";
 import type { ScopeBinding } from "@infinite-canvas/plugin-sdk/runtime";
@@ -20,6 +21,11 @@ export type NodeGenerationContext = {
     imageCount: number;
     videoCount: number;
     audioCount: number;
+    firstFrame?: ReferenceImage;
+    lastFrame?: ReferenceImage;
+    previousVideo?: ReferenceVideo;
+    videoRoleIssue?: string;
+    explicitVideoRoles?: boolean;
 };
 
 type NodeGenerationResourceInput = {
@@ -42,14 +48,41 @@ type NodeGenerationGroupInput = {
 
 export type NodeGenerationInput = NodeGenerationResourceInput | NodeGenerationGroupInput;
 
-export function buildNodeGenerationContext(nodeId: string, nodes: readonly ReadonlyCanvasNode[], connections: readonly ReadonlyCanvasConnection[], prompt: string, binding?: ScopeBinding, readMode: "render" | "execute" = "execute"): NodeGenerationContext {
+export const videoRoleLabels = { firstFrame: "首帧", lastFrame: "尾帧", previousVideo: "续写源" } as const;
+
+export function videoRolesForNode(roles: Readonly<CanvasVideoReferenceRoles> | undefined, nodeId: string) {
+    return (Object.keys(videoRoleLabels) as (keyof CanvasVideoReferenceRoles)[]).filter((role) => roles?.[role] === nodeId);
+}
+
+function resolveVideoRoles(inputs: NodeGenerationResourceInput[], roles: Readonly<CanvasVideoReferenceRoles> | undefined, readMode: "render" | "execute") {
+    if (!roles) return;
+    const byId = new Map(inputs.map((input) => [input.nodeId, input]));
+    const first = roles.firstFrame ? byId.get(roles.firstFrame) : undefined;
+    const last = roles.lastFrame ? byId.get(roles.lastFrame) : undefined;
+    const previous = roles.previousVideo ? byId.get(roles.previousVideo) : undefined;
+    const missing = [roles.firstFrame && !first?.image && "首帧", roles.lastFrame && !last?.image && "尾帧", roles.previousVideo && !previous?.video && "续写源"].filter(Boolean);
+    const videoRoleIssue = missing.length ? `${missing.join("、")}素材已失效，请重新指定或清除。` : undefined;
+    if (videoRoleIssue && readMode === "execute") throw new ModelExecutionError("MODEL_PARAMETER_INVALID", videoRoleIssue);
+    return {
+        context: { explicitVideoRoles: true, firstFrame: first?.image, lastFrame: last?.image, previousVideo: previous?.video, videoRoleIssue },
+        labels: new Map(inputs.flatMap((input) => {
+            const names = videoRolesForNode(roles, input.nodeId).map((role) => videoRoleLabels[role]);
+            return names.length ? [[input.nodeId, names.join("、")] as const] : [];
+        })),
+        signals: [first, last, previous].flatMap((input) => input ? [input.signal] : []),
+    };
+}
+
+export function buildNodeGenerationContext(nodeId: string, nodes: readonly ReadonlyCanvasNode[], connections: readonly ReadonlyCanvasConnection[], prompt: string, binding?: ScopeBinding, readMode: "render" | "execute" = "execute", roles?: Readonly<CanvasVideoReferenceRoles>): NodeGenerationContext {
     const inputs = buildNodeGenerationInputs(nodeId, nodes, connections, readMode, binding);
+    const resources = flattenGenerationInputs(inputs);
+    const resolvedRoles = resolveVideoRoles(resources, roles, readMode);
     const tokens = parseComposerTokens(prompt);
     if (tokens.some((token) => token.type === "reference")) {
-        return buildComposerGenerationContext(inputs, tokens);
+        return buildComposerGenerationContext(inputs, tokens, resolvedRoles);
     }
 
-    const resourceInputs = flattenGenerationInputs(inputs);
+    const resourceInputs = resources.filter((input) => !resolvedRoles?.labels.has(input.nodeId));
     let textIndex = 0;
     const upstreamText = resourceInputs.flatMap((input) => (input.text ? [textBlock(generationLabel("text", textIndex++), input.text)] : [])).join("\n\n");
     const referenceImages = resourceInputs.map((input) => input.image).filter((image): image is ReferenceImage => Boolean(image));
@@ -58,7 +91,7 @@ export function buildNodeGenerationContext(nodeId: string, nodes: readonly Reado
 
     return {
         prompt: upstreamText ? `${prompt}\n\n${upstreamText}` : prompt,
-        signal: AbortSignal.any(resourceInputs.map((input) => input.signal)),
+        signal: AbortSignal.any([...resourceInputs.map((input) => input.signal), ...(resolvedRoles?.signals ?? [])]),
         referenceImages,
         referenceVideos,
         referenceAudios,
@@ -66,15 +99,18 @@ export function buildNodeGenerationContext(nodeId: string, nodes: readonly Reado
         imageCount: referenceImages.length,
         videoCount: referenceVideos.length,
         audioCount: referenceAudios.length,
+        ...resolvedRoles?.context,
     };
 }
 
-function buildComposerGenerationContext(inputs: NodeGenerationInput[], tokens: ReturnType<typeof parseComposerTokens>): NodeGenerationContext {
+function buildComposerGenerationContext(inputs: NodeGenerationInput[], tokens: ReturnType<typeof parseComposerTokens>, roles?: ReturnType<typeof resolveVideoRoles>): NodeGenerationContext {
     const inputByNodeId = new Map(inputs.map((input) => [input.nodeId, input]));
+    // 组连接也允许引用组内具体素材。
+    for (const input of flattenGenerationInputs(inputs)) inputByNodeId.set(input.nodeId, input);
     const selectedInputs: NodeGenerationResourceInput[] = [];
     const labelByNodeId = new Map<string, string>();
     const textBlocks: string[] = [];
-    const signals: AbortSignal[] = [];
+    const signals: AbortSignal[] = [...(roles?.signals ?? [])];
     const counts = { image: 0, video: 0, audio: 0, text: 0 };
     let nextPrompt = "";
 
@@ -86,6 +122,8 @@ function buildComposerGenerationContext(inputs: NodeGenerationInput[], tokens: R
         const input = inputByNodeId.get(token.nodeId);
         if (input) {
             const labels = flattenGenerationInputs([input]).map((resource) => {
+                const roleLabel = roles?.labels.get(resource.nodeId);
+                if (roleLabel) return roleLabel;
                 let label = labelByNodeId.get(resource.nodeId);
                 if (!label) {
                     label = generationLabel(resource.type, counts[resource.type]++);
@@ -115,6 +153,7 @@ function buildComposerGenerationContext(inputs: NodeGenerationInput[], tokens: R
         imageCount: referenceImages.length,
         videoCount: referenceVideos.length,
         audioCount: referenceAudios.length,
+        ...roles?.context,
     };
 }
 

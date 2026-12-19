@@ -10,7 +10,8 @@ import { blobToDataUrl, readImageBlob } from "@workbench/services/image-storage"
 import { nextCanvasX } from "@infinite-canvas/shared/canvas/tools/tools";
 import type { CanvasAgentSnapshot } from "@workbench/lib/canvas/canvas-agent-ops";
 import { useAssetStore, type Asset } from "@workbench/stores/use-asset-store";
-import { modelOptionLabel, selectableModelsByCapability, useConfigStore } from "@workbench/stores/use-config-store";
+import { findGroupModel, modelOptionLabel, selectableModelsByCapability, useConfigStore } from "@workbench/stores/use-config-store";
+import { getUseGoodAIVideoCatalog } from "@workbench/services/api/usegoodai-video-references";
 import { readWorkbenchStatus, type GenerationStatus } from "@workbench/services/generation-records";
 
 export const SITE_TOOL_NAMES = [
@@ -40,7 +41,12 @@ export async function runSiteTool(name: SiteToolName, input: SiteToolInput, cont
             const { config } = useConfigStore.getState();
             const capabilities = input.capability ? [input.capability as "text" | "image" | "video" | "audio"] : ["text", "image", "video", "audio"] as const;
             const keyword = (input.keyword as string | undefined)?.toLowerCase();
-            return { models: capabilities.flatMap((capability) => selectableModelsByCapability(config, capability).map((id) => ({ id, capability, label: modelOptionLabel(config, id), selected: config[`${capability}Model`] === id }))).filter((model) => !keyword || model.label.toLowerCase().includes(keyword)) };
+            return { models: capabilities.flatMap((capability) => selectableModelsByCapability(config, capability).map((id) => {
+                const spec = capability === "video" ? getUseGoodAIVideoCatalog(findGroupModel(config, id)?.model).spec : undefined;
+                return { id, capability, label: modelOptionLabel(config, id), selected: config[`${capability}Model`] === id,
+                    ...(spec ? { video: { protocol: spec.protocol, max_create_body_bytes: spec.max_create_body_bytes,
+                        combinations: spec.combinations.map(({ resolution, seconds, references, required_aspect_ratios, reference_video_status }) => ({ resolution, seconds, references, required_aspect_ratios, reference_video_status })) } } : {}) };
+            })).filter((model) => !keyword || model.label.toLowerCase().includes(keyword)) };
         }
         case "canvas_list_references": {
             if (!context.canvasSnapshot) throw new Error("CANVAS_NOT_OPEN");

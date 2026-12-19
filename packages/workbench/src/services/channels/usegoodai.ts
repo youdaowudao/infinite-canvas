@@ -6,7 +6,7 @@ import {
     isUseGoodAIManagedId, USEGOODAI_API_URL, USEGOODAI_DEFAULT_IMAGE_MODEL,
     useGoodAIAccountId, useGoodAIChannelId, type UseGoodAIPurpose,
 } from "@workbench/constant/usegoodai";
-import { defaultCallScriptId, detectUseGoodAIModel, isNanoBananaModel, normalizeUseGoodAIModel, refreshUseGoodAINanoPurpose, useGoodAIScriptIssue } from "@workbench/lib/model-utils";
+import { cachedUseGoodAIVideoSpec, preserveRecoveredVideoSpec, recoveredVideoSpecs, defaultCallScriptId, detectUseGoodAIModel, isNanoBananaModel, normalizeUseGoodAIModel, refreshUseGoodAINanoPurpose, useGoodAIScriptIssue } from "@workbench/lib/model-utils";
 import { callScriptsReady, callScriptsLoaded, callScriptSource, listCallScripts, useCallScriptStore } from "@workbench/stores/use-call-script-store";
 import { createModelChannel, decodeGroupModel, encodeGroupModel, getModelConfigIssue, isUsableModel, showUseGoodAIChannels, useConfigStore } from "@workbench/stores/use-config-store";
 import { channels } from "./runtime";
@@ -136,8 +136,11 @@ export async function refreshUseGoodAIModels() {
                 if (!isCurrent()) continue;
                 const { scripts, pluginScripts } = useCallScriptStore.getState();
                 const customScripts = [...scripts, ...pluginScripts];
-                const models = group.models.filter((model) => names.delete(model.name) || !videoComplete || !videoModels && isNanoBananaModel(model.name)).map((model) => {
-                    if (!videoComplete || !videoModels || (isNanoBananaModel(model.name) && unverifiedVideo?.has(model.name))) return model;
+                const liveGroup = useConfigStore.getState().config.channels.find((item) => item.id === channel.id)?.groups[0];
+                if (!liveGroup || JSON.stringify(liveGroup.models) !== JSON.stringify(group.models)) continue;
+                const models = liveGroup.models.filter((model) => names.delete(model.name) || !videoComplete || !videoModels && (isNanoBananaModel(model.name) || cachedUseGoodAIVideoSpec(model))).map((model) => {
+                    if (!videoComplete || !videoModels || unverifiedVideo?.has(model.name)) return preserveRecoveredVideoSpec(model);
+                    recoveredVideoSpecs.set(model, videoModels.get(model.name) ?? null);
                     const next = refreshUseGoodAINanoPurpose(model, videoModels, customScripts);
                     if (next !== model) return next;
                     const { videoSpec: _previous, ...existing } = model;
@@ -374,10 +377,13 @@ export async function connectUseGoodAI(data: UseGoodAIConnect, guard: AccountGua
                     }
                 }
                 const merged = new Map(group.models.map((item) => [item.name, item]));
+                const visible = previous?.apiKey === group.apiKey ? useConfigStore.getState().config.channels.find((entry) => entry.id === id)?.groups[0] : undefined;
                 for (const item of previous?.models ?? []) {
                     const fresh = merged.get(item.name);
-                    if (incompleteNano(item.name)) {
-                        merged.set(item.name, item);
+                    const current = visible?.apiKey === group.apiKey ? visible.models.find((model) => model.name === item.name) : undefined;
+                    const known = current ?? item;
+                    if (incompleteNano(item.name) || previous?.apiKey === group.apiKey && cachedUseGoodAIVideoSpec(known) && (!videoModels || !videoComplete || unverifiedVideo?.has(item.name))) {
+                        merged.set(item.name, preserveRecoveredVideoSpec(item, known));
                         continue;
                     }
                     if (!fresh || purpose === "text" && item.name === modelId) continue;

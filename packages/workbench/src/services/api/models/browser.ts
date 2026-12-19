@@ -187,19 +187,29 @@ export function createBrowserModels(): ModelAdapter {
             const run = await browserRun(call, options);
             return executeModel({ ...run, ...request, action: "audio" }, createBrowserScriptHost(run.signal, run.config));
         },
-        async createVideoTask({ call, images, videos, audios, ...request }, options) {
+        async createVideoTask({ call, images, videos, audios, firstFrame, lastFrame, previousVideo, ...request }, options) {
             assertSupported(call);
             const temporaryUrls = new Map<string, Blob>();
             let validateReferences: (() => void) | undefined;
+            let bodyBytes: number | undefined;
             let requestStarted = false;
             let connectionReady = false;
             let runSignal: AbortSignal | undefined;
             const mainRelay = call.scriptId === "usegoodai-video" && callScriptSource(call.scriptId) === "builtin";
+            const extensions = Boolean(firstFrame || lastFrame || previousVideo || typeof request.options.muteVoice === "boolean");
+            if (extensions && !mainRelay) throw new ModelExecutionError("MODEL_PARAMETER_INVALID", "当前调用方式不支持指定的素材角色或人物静音。本次未提交。");
             try {
                 const run = await browserRun(call, options);
                 connectionReady = true;
                 runSignal = run.signal;
                 const host = createBrowserScriptHost(run.signal, run.config);
+                const currentSpec = () => cachedUseGoodAIVideoSpec(findModelGroup(useConfigStore.getState().config.channels, run.call.groupId)?.group.models.find((item) => item.name === run.call.model));
+                const checkBody = () => {
+                    const limit = currentSpec()?.max_create_body_bytes;
+                    if (limit !== undefined && bodyBytes !== undefined && bodyBytes > limit) {
+                        throw new ModelExecutionError("SCRIPT_REFERENCE_IMAGE_LIMIT", `当前主站视频请求体最多 ${limit} 字节，请减少或压缩参考图片。本次未提交。`);
+                    }
+                };
                 const checkCurrent = () => {
                     run.signal?.throwIfAborted();
                     const target = findModelGroup(useConfigStore.getState().config.channels, run.call.groupId);
@@ -214,6 +224,7 @@ export function createBrowserModels(): ModelAdapter {
                             options?.validateBeforeVideoSubmit?.();
                             if (mainRelay) checkCurrent();
                             validateReferences?.();
+                            if (mainRelay) checkBody();
                         } catch (error) {
                             if (error instanceof ModelExecutionError) throw new ModelExecutionError("SCRIPT_REFERENCE_UPLOAD_FAILED", error.message);
                             throw error;
@@ -224,31 +235,47 @@ export function createBrowserModels(): ModelAdapter {
                         return target;
                     };
                 }
-                const submission = await executeModel({ ...run, ...request, action: "video", inputs: async (signal) => {
+                const firstIndex = firstFrame ? images.length : undefined;
+                const lastIndex = lastFrame ? images.length + Number(Boolean(firstFrame)) : undefined;
+                const imageEnd = images.length + Number(Boolean(firstFrame)) + Number(Boolean(lastFrame));
+                const audioIndex = imageEnd + (videos?.length ?? 0);
+                const previousIndex = previousVideo ? audioIndex + (audios?.length ?? 0) : undefined;
+                const submission = await executeModel({ ...run, ...request, action: "video", beforeVideoSubmit: mainRelay ? async (bytes) => {
+                    bodyBytes = bytes;
+                    options?.validateBeforeVideoSubmit?.();
+                    checkCurrent();
+                    validateReferences?.();
+                    checkBody();
+                    await options?.beforeSubmit?.();
+                    checkCurrent();
+                } : undefined, inputs: async (signal) => {
                     const sources = await readReferences([
                         ...images.map((media) => ({ media, kind: "image" as const })),
+                        ...(firstFrame ? [{ media: firstFrame, kind: "image" as const }] : []),
+                        ...(lastFrame ? [{ media: lastFrame, kind: "image" as const }] : []),
                         ...(videos?.map((media) => ({ media, kind: "media" as const, temporaryUrls })) ?? []),
                         ...(audios?.map((media) => ({ media, kind: "media" as const, temporaryUrls })) ?? []),
+                        ...(previousVideo ? [{ media: previousVideo, kind: "media" as const, temporaryUrls }] : []),
                     ], signal);
-                    const audioIndex = images.length + (videos?.length ?? 0);
                     if (mainRelay) {
-                        if (request.options.mode === "frames" && (images.length > 2 || videos?.length || audios?.length)) {
+                        if (request.options.mode === "frames" && (images.length > 2 || videos?.length || audios?.length || firstFrame || lastFrame || previousVideo)) {
                             throw new ModelExecutionError("SCRIPT_REFERENCE_IMAGE_LIMIT", "指定帧不能与参考视频、音频混用，请在高级设置调整图片用途或移除冲突素材。");
                         }
                         try {
-                            for (let index = 0; index < images.length; index++) {
+                            for (let index = 0; index < imageEnd; index++) {
                                 if (!isPublicMediaUrl(sources[index])) sources[index] = await host.toDataUrl(sources[index]);
                             }
                         } catch (error) { signal?.throwIfAborted(); throw toModelError(error); }
-                        const referenceImages = sources.slice(0, images.length);
-                        // 复核当前目录已知的组合与传输上限，不因缺少目录拒绝请求。
+                        // 复核实际普通素材与独立角色，同一条目录组合满足传输上限。
                         const checkReferences = () => {
-                            const spec = cachedUseGoodAIVideoSpec(findModelGroup(useConfigStore.getState().config.channels, run.call.groupId)?.group.models.find((item) => item.name === run.call.model));
-                            validateUseGoodAIReferences(spec, referenceImages, videos?.length ?? 0, audios?.length ?? 0, request.options, Boolean(options?.validateBeforeVideoSubmit));
+                            validateUseGoodAIReferences(currentSpec(), sources.slice(0, images.length), videos?.length ?? 0, audios?.length ?? 0, request.options, Boolean(options?.validateBeforeVideoSubmit), {
+                                firstFrame: firstIndex === undefined ? undefined : sources[firstIndex], lastFrame: lastIndex === undefined ? undefined : sources[lastIndex],
+                                previousVideo: Boolean(previousVideo), videoDurations: [...(videos ?? []), ...(previousVideo ? [previousVideo] : [])].map((video) => video.durationMs), audioDurations: audios?.map((audio) => audio.durationMs),
+                            });
                         };
                         checkReferences();
-                        if (options?.validateBeforeVideoSubmit) validateReferences = checkReferences;
-                        const local = sources.flatMap((source, index) => index >= images.length && !isPublicMediaUrl(source) ? [{ source, index }] : []);
+                        if (options?.validateBeforeVideoSubmit || extensions) validateReferences = checkReferences;
+                        const local = sources.flatMap((source, index) => index >= imageEnd && !isPublicMediaUrl(source) ? [{ source, index }] : []);
                         if (local.length) {
                             await workspaceConfigWrites.flush();
                             signal?.throwIfAborted();
@@ -281,10 +308,9 @@ export function createBrowserModels(): ModelAdapter {
                             catch { signal?.throwIfAborted(); throw new ModelExecutionError("SCRIPT_REFERENCE_UPLOAD_FAILED", "主站模型连接已改变，视频尚未提交。"); }
                         }
                         checkCurrent();
-                        await options?.beforeSubmit?.();
-                        checkCurrent();
                     }
-                    return { images: sources.slice(0, images.length), videos: videos && sources.slice(images.length, audioIndex), audios: audios && sources.slice(audioIndex) };
+                    return { images: sources.slice(0, images.length), videos: videos && sources.slice(imageEnd, audioIndex), audios: audios && sources.slice(audioIndex, previousIndex),
+                        firstFrame: firstIndex === undefined ? undefined : sources[firstIndex], lastFrame: lastIndex === undefined ? undefined : sources[lastIndex], previousVideo: previousIndex === undefined ? undefined : sources[previousIndex] };
                 } }, host);
                 if ("id" in submission) return submission;
                 const inputBlob = submission.result.url && temporaryUrls.get(submission.result.url);

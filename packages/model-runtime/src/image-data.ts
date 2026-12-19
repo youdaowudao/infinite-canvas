@@ -4,6 +4,13 @@ import { parse } from "js-binary-schema-parser";
 import { buildStream } from "js-binary-schema-parser/lib/parsers/uint8.js";
 import gifSchema from "js-binary-schema-parser/lib/schemas/gif.js";
 
+/** 只识别文件头，不解码或改变原件。 */
+export async function imageMimeType(bytes: Uint8Array) {
+    const { ImageType } = await import("imagescript");
+    const type = ImageType.getType(bytes);
+    return type && ["png", "jpeg", "gif", "webp"].includes(type) ? `image/${type}` : undefined;
+}
+
 function gifDataLength(bytes: Uint8Array) {
     if (bytes.length < 13 || ![71, 73, 70, 56].every((byte, index) => bytes[index] === byte)) return;
     const stream = buildStream(bytes);

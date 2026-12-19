@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { Settings2 } from "lucide-react";
 import { Button } from "@infinite-canvas/plugin-sdk/ui/button";
 
-import { VideoSettingsPanel, videoModeLabel, videoResolutionLabel, videoSecondsLabel, videoSizeLabel } from "@workbench/components/video-settings-panel";
+import { VideoSettingsPanel, videoModeLabel, videoResolutionLabel, videoSecondsLabel, videoSizeLabel, type VideoRoleSettings } from "@workbench/components/video-settings-panel";
 import type { VideoReferenceCounts } from "@workbench/lib/video-relay";
 import { canvasThemes } from "@workbench/lib/canvas-theme";
 import { useThemeStore } from "@workbench/stores/use-theme-store";
@@ -13,12 +13,13 @@ type CanvasVideoSettingsPopoverProps = {
     config: AiConfig;
     references?: VideoReferenceCounts;
     referenceImages?: { id: string; name: string }[];
+    roleSettings?: VideoRoleSettings;
     onConfigChange: (key: keyof AiConfig, value: string) => void;
     buttonClassName?: string;
     placement?: "topLeft" | "top" | "topRight" | "bottomLeft" | "bottom" | "bottomRight";
 };
 
-export function CanvasVideoSettingsPopover({ config, references, referenceImages, onConfigChange, buttonClassName, placement = "topLeft" }: CanvasVideoSettingsPopoverProps) {
+export function CanvasVideoSettingsPopover({ config, references, referenceImages, roleSettings, onConfigChange, buttonClassName, placement = "topLeft" }: CanvasVideoSettingsPopoverProps) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const buttonRef = useRef<HTMLSpanElement>(null);
     const panelRef = useRef<HTMLDivElement>(null);
@@ -47,7 +48,7 @@ export function CanvasVideoSettingsPopover({ config, references, referenceImages
         };
     }, [open]);
 
-    const panel = open && buttonRect ? <VideoSettingsPortal buttonRect={buttonRect} panelRef={panelRef} placement={placement} theme={theme} config={config} references={references} referenceImages={referenceImages} onConfigChange={onConfigChange} /> : null;
+    const panel = open && buttonRect ? <VideoSettingsPortal buttonRect={buttonRect} panelRef={panelRef} placement={placement} theme={theme} config={config} references={references} referenceImages={referenceImages} roleSettings={roleSettings} onConfigChange={onConfigChange} /> : null;
 
     return (
         <>
@@ -55,7 +56,7 @@ export function CanvasVideoSettingsPopover({ config, references, referenceImages
                 <Button type="button" size="sm" variant="ghost" aria-expanded={open} className={buttonClassName || "h-8 max-w-[220px] justify-start rounded-full px-2.5"} style={{ background: theme.node.fill, color: theme.node.text }} onClick={() => setOpen((current) => !current)}>
                     <Settings2 className="size-3.5" />
                     <span className="truncate">
-                        {[videoResolutionLabel(config.vquality), videoSizeLabel(config.videoSize), videoSecondsLabel(config.videoSeconds), videoModeLabel(config)].filter(Boolean).join(" · ")}
+                        {[videoResolutionLabel(config.vquality), videoSizeLabel(config.videoSize), videoSecondsLabel(config.videoSeconds), roleSettings?.explicit ? "" : videoModeLabel(config)].filter(Boolean).join(" · ")}
                     </span>
                 </Button>
             </span>
@@ -72,6 +73,7 @@ function VideoSettingsPortal({
     config,
     references,
     referenceImages,
+    roleSettings,
     onConfigChange,
 }: {
     buttonRect: DOMRect;
@@ -81,6 +83,7 @@ function VideoSettingsPortal({
     config: AiConfig;
     references?: VideoReferenceCounts;
     referenceImages?: { id: string; name: string }[];
+    roleSettings?: VideoRoleSettings;
     onConfigChange: (key: keyof AiConfig, value: string) => void;
 }) {
     const width = 356;
@@ -114,7 +117,7 @@ function VideoSettingsPortal({
             onMouseDown={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
         >
-            <VideoSettingsPanel config={config} references={references} referenceImages={referenceImages} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} className="space-y-4" />
+            <VideoSettingsPanel config={config} references={references} referenceImages={referenceImages} roleSettings={roleSettings} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} className="space-y-4" />
         </div>,
         document.body,
     );

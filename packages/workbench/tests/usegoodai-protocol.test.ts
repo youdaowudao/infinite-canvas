@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { test } from "node:test";
 import axios from "axios";
 import { executeModel, queryImageTask, submitImageTask } from "@infinite-canvas/model-runtime/execute";
-import { traceValue, redactMediaText, type ScriptHost } from "@infinite-canvas/model-runtime/script";
+import { normalizePluginImages, traceValue, redactMediaText, type ScriptHost } from "@infinite-canvas/model-runtime/script";
 import { useGoodAIImageScript } from "@infinite-canvas/model-runtime/call-scripts/usegoodai";
 import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
 import { normalizeUseGoodAIModel, defaultUseGoodAIScriptId, detectUseGoodAIModel, useGoodAIScriptIssue, refreshUseGoodAINanoPurpose, refreshUseGoodAIVideoModel } from "../src/lib/model-utils";
@@ -12,9 +12,11 @@ import { fixedImageSize } from "../src/lib/media-size";
 import { mediaDataUrlRanges } from "@infinite-canvas/model-runtime/image-data";
 import { mountModels } from "../../server/src/server/models";
 import { createHttpChannels } from "../src/services/channels/http";
+import { museVideoSpec } from "./helpers/muse-video";
 
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEX/AAAZ4gk3AAAAK3RFWHRDcmVhdGlvbiBUaW1lAFR1ZSwgMDggRGVjIDIwMjYgMDU6MTg6MDUgR01U9B930AAAABx0RVh0U29mdHdhcmUASW1hZ2VTY3JpcHQgdjMuMjAuM3CbT5MAAAAKSURBVHheY2AAAAACAAHeno+/AAAAAElFTkSuQmCC";
 const inline = `data:image/png;base64,${png}`;
+const webp = "UklGRh4CAABXRUJQVlA4WAoAAAAgAAAAAAAAAAAASUNDUMgBAAAAAAHIAAAAAAQwAABtbnRyUkdCIFhZWiAH4AABAAEAAAAAAABhY3NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAA9tYAAQAAAADTLQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlkZXNjAAAA8AAAACRyWFlaAAABFAAAABRnWFlaAAABKAAAABRiWFlaAAABPAAAABR3dHB0AAABUAAAABRyVFJDAAABZAAAAChnVFJDAAABZAAAAChiVFJDAAABZAAAAChjcHJ0AAABjAAAADxtbHVjAAAAAAAAAAEAAAAMZW5VUwAAAAgAAAAcAHMAUgBHAEJYWVogAAAAAAAAb6IAADj1AAADkFhZWiAAAAAAAABimQAAt4UAABjaWFlaIAAAAAAAACSgAAAPhAAAts9YWVogAAAAAAAA9tYAAQAAAADTLXBhcmEAAAAAAAQAAAACZmYAAPKnAAANWQAAE9AAAApbAAAAAAAAAABtbHVjAAAAAAAAAAEAAAAMZW5VUwAAACAAAAAcAEcAbwBvAGcAbABlACAASQBuAGMALgAgADIAMAAxADZWUDggMAAAANABAJ0BKgEAAQABQCYloAJ0ugH4AAOwAP7y63/82BXNc+/3/9Lg/S4P0uD/0pAAAA==";
 const host: ScriptHost = {
     mapUrl: (url) => url,
     toBlob: async (source) => source instanceof Blob ? source : new Blob([Buffer.from(source.split(",")[1], "base64")]),
@@ -39,6 +41,20 @@ function response(config: any, data: unknown, status = 200, headers = {}) {
 function failure(config: any, status: number, type?: string, headers = {}) {
     return new axios.AxiosError("HTTP " + status, undefined, config, undefined, response(config, { error: { type, message: "主站原错" } }, status, headers));
 }
+
+test("通用 Images 返回按实际文件头标记 MIME，保留原件及 URL", async () => {
+    const jpeg = "/9j/4AAQSkZJRgABAQ==";
+    const url = "https://example.invalid/image.webp";
+    assert.deepEqual(await normalizePluginImages([{ b64_json: webp, mime_type: "image/png" }, { b64_json: png }, { b64_json: jpeg }, { url }]),
+        ["data:image/webp;base64," + webp, inline, "data:image/jpeg;base64," + jpeg, url]);
+    assert.deepEqual(await normalizePluginImages([{ b64_json: "AA==" }]), ["data:image/png;base64,AA=="]);
+});
+
+test("Muse 两款新版复用目录识别与通用调用脚本", () => {
+    assert.deepEqual(detectUseGoodAIModel("muse-image-2.0"), { name: "muse-image-2.0", capability: "image", scriptId: "openai-image" });
+    assert.deepEqual(detectUseGoodAIModel("muse-video-2.0", new Map([["muse-video-2.0", museVideoSpec]])),
+        { name: "muse-video-2.0", capability: "video", scriptId: "usegoodai-video", videoSpec: museVideoSpec });
+});
 
 test("真实 MIME、8K、原模型名和 Bearer；提交标记在参考图准备后且先于 POST", async (t) => {
     const order: string[] = [];
@@ -359,9 +375,10 @@ test("本地渠道目录 API 将显式视频规格交给渠道 adapter，不用�
     assert.deepEqual(specs, [[nanoVideo, video]]);
     assert.deepEqual(unverifiedVideo, [nanoUnverified]);
     assert.equal(refreshUseGoodAINanoPurpose({ name: nanoImage, capability: "audio" }, new Map(), [], true).capability, "image");
-    catalog = [{ id: nanoVideo }, { id: "a-video", video }, {}];
-    assert.deepEqual(await createHttpChannels().listModels(channel, group, "openai", undefined, (specs, _unverified, complete) => {
+    catalog = [{ id: nanoVideo, video: { protocol: "another_video_protocol" } }, { id: "a-video", video }, {}];
+    assert.deepEqual(await createHttpChannels().listModels(channel, group, "openai", undefined, (specs, unverified, complete) => {
         assert.equal(complete, false);
+        assert.equal(unverified?.has(nanoVideo), false);
         assert.deepEqual([...(specs ?? [])], [["a-video", video]]);
     }), ["a-video", nanoVideo]);
 });

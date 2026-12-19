@@ -2,10 +2,16 @@ import type { VideoRelaySpec } from "@infinite-canvas/shared/channels";
 import { ModelExecutionError } from "@infinite-canvas/shared/model-http";
 import type { VideoModelRequest } from "@infinite-canvas/shared/model-execution";
 import { getDataUrlByteSize } from "../../lib/image-utils";
-import { matchingVideoCombinations, videoCatalogMismatch, videoCombinationHasSeconds, videoCombinationMatchesReferences } from "../../lib/video-relay";
+import { parseAspectRatio } from "../../lib/media-size";
+import { hasVideoExtensions, matchingVideoCombinations, videoCatalogMismatch, videoCombinationHasSeconds, videoCombinationMatchesReferences, type VideoReferenceCounts } from "../../lib/video-relay";
 
-export function validateUseGoodAIReferences(spec: VideoRelaySpec | undefined, images: string[], videoCount: number, audioCount: number, options: VideoModelRequest["options"], strict = false) {
-    const inline = images.filter((image) => image.startsWith("data:"));
+type VideoReferenceDetails = Pick<VideoReferenceCounts, "previousVideo" | "videoDurations" | "audioDurations"> & { firstFrame?: string; lastFrame?: string };
+
+export function validateUseGoodAIReferences(spec: VideoRelaySpec | undefined, images: string[], videoCount: number, audioCount: number, options: VideoModelRequest["options"], strict = false, details: VideoReferenceDetails = {}) {
+    if (options.ratio && options.ratio !== "auto" && (!/^\d+:\d+$/.test(options.ratio) || !parseAspectRatio(options.ratio))) {
+        throw new ModelExecutionError("MODEL_PARAMETER_INVALID", "主站视频比例须为两个正整数，例如 16:9。本次未提交。");
+    }
+    const inline = [...images, details.firstFrame, details.lastFrame].filter((image): image is string => Boolean(image?.startsWith("data:")));
     for (const image of inline) {
         const prefix = /^data:image\/(?:png|jpeg|webp);base64,/.exec(image)?.[0];
         const data = prefix ? image.slice(prefix.length) : "";
@@ -19,11 +25,13 @@ export function validateUseGoodAIReferences(spec: VideoRelaySpec | undefined, im
     }
     const sizes = inline.map(getDataUrlByteSize);
     const total = sizes.reduce((sum, value) => sum + value, 0);
-    if (!spec) return;
-    const counts = { images: images.length, videos: videoCount, audios: audioCount };
-    const mismatch = videoCatalogMismatch(spec, options.resolution, Number(options.seconds), counts, options.mode, strict);
+    const counts: VideoReferenceCounts = { images: images.length, videos: videoCount, audios: audioCount, firstFrame: details.firstFrame !== undefined, lastFrame: details.lastFrame !== undefined,
+        previousVideo: details.previousVideo, muteVoice: options.muteVoice, videoDurations: details.videoDurations, audioDurations: details.audioDurations };
+    strict ||= hasVideoExtensions(counts);
+    const mismatch = videoCatalogMismatch(spec, options.resolution, Number(options.seconds), counts, options.mode, strict, options.ratio);
     if (mismatch) throw new ModelExecutionError("MODEL_PARAMETER_INVALID", mismatch);
-    const possible = matchingVideoCombinations(spec, options.resolution, Number(options.seconds), counts, options.mode, strict);
+    if (!spec) return;
+    const possible = matchingVideoCombinations(spec, options.resolution, Number(options.seconds), counts, options.mode, strict, options.ratio);
     // 未声明的字段由主站裁决；其他字段未知不能抵消所有候选都已明确的传输限制。
     if (!possible.length || !inline.length) return;
     if (!strict && possible.some((combo) => videoCombinationHasSeconds(combo, Number(options.seconds)) !== true || videoCombinationMatchesReferences(combo, counts, options.mode) !== true)) return;

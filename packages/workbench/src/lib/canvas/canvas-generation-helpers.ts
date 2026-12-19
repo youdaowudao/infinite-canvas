@@ -29,24 +29,43 @@ export function audioExtension(mimeType?: string) {
     return !mimeType || mimeType.includes("mpeg") || mimeType.includes("mp3") ? "mp3" : "bin";
 }
 
-export function generationReferences(context: { referenceImages: ReferenceImage[]; referenceVideos: ReferenceVideo[]; referenceAudios: ReferenceAudio[] }) {
+export function generationReferences(context: { referenceImages: ReferenceImage[]; referenceVideos: ReferenceVideo[]; referenceAudios: ReferenceAudio[]; explicitVideoRoles?: boolean; firstFrame?: ReferenceImage; lastFrame?: ReferenceImage; previousVideo?: ReferenceVideo }) {
+    const role = context.explicitVideoRoles ? "reference" : undefined;
     return [
-        ...canvasMediaReferences("image", context.referenceImages),
-        ...canvasMediaReferences("video", context.referenceVideos),
-        ...canvasMediaReferences("audio", context.referenceAudios),
+        ...canvasMediaReferences("image", context.referenceImages, role),
+        ...canvasMediaReferences("image", context.firstFrame ? [context.firstFrame] : [], "firstFrame"),
+        ...canvasMediaReferences("image", context.lastFrame ? [context.lastFrame] : [], "lastFrame"),
+        ...canvasMediaReferences("video", context.referenceVideos, role),
+        ...canvasMediaReferences("audio", context.referenceAudios, role),
+        ...canvasMediaReferences("video", context.previousVideo ? [context.previousVideo] : [], "previousVideo"),
     ];
 }
 
 export function resolveMetadataReferences(references: readonly CanvasMediaReference[]) {
     const images: ReferenceImage[] = [], videos: ReferenceVideo[] = [], audios: ReferenceAudio[] = [];
+    let firstFrame: ReferenceImage | undefined, lastFrame: ReferenceImage | undefined, previousVideo: ReferenceVideo | undefined;
     for (const [index, reference] of references.entries()) {
         const id = String(index);
         const source = "storageKey" in reference ? { storageKey: reference.storageKey } : { url: reference.url };
-        if (reference.kind === "image") images.push({ id, name: `reference-${id}.png`, type: "image/png", ...source });
-        else if (reference.kind === "video") videos.push({ id, name: `reference-${id}.mp4`, type: "video/mp4", ...source });
+        if (reference.kind === "image") {
+            const image = { id, name: `reference-${id}.png`, type: "image/png", ...source };
+            if (reference.role === "firstFrame") {
+                if (firstFrame) throw new ModelExecutionError("MODEL_PARAMETER_INVALID", "历史记录包含多个首帧。");
+                firstFrame = image;
+            } else if (reference.role === "lastFrame") {
+                if (lastFrame) throw new ModelExecutionError("MODEL_PARAMETER_INVALID", "历史记录包含多个尾帧。");
+                lastFrame = image;
+            } else images.push(image);
+        } else if (reference.kind === "video") {
+            const video = { id, name: `reference-${id}.mp4`, type: "video/mp4", ...source };
+            if (reference.role === "previousVideo") {
+                if (previousVideo) throw new ModelExecutionError("MODEL_PARAMETER_INVALID", "历史记录包含多个续写源。");
+                previousVideo = video;
+            } else videos.push(video);
+        }
         else audios.push({ id, name: `reference-${id}.mp3`, type: "audio/mpeg", ...source });
     }
-    return { images, videos, audios };
+    return { images, videos, audios, firstFrame, lastFrame, previousVideo };
 }
 
 export function getGenerationCount(count: string) {

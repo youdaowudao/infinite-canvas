@@ -4,16 +4,12 @@ import type { ModelCall } from "@infinite-canvas/shared/model-execution";
 import { channels } from "../channels/runtime";
 import { assertUseGoodAIConnection, getUseGoodAIAccountSignal } from "../channels/usegoodai";
 import { isUseGoodAIManagedId } from "../../constant/usegoodai";
-import { defaultCallScriptId } from "../../lib/model-utils";
+import { cachedUseGoodAIVideoSpec, defaultCallScriptId, recoveredVideoSpecs } from "../../lib/model-utils";
 import { encodeGroupModel, findGroupModel, findModelGroup, useConfigStore, type AiConfig } from "../../stores/use-config-store";
 import { network } from "../network/runtime";
 import { callScriptSource } from "../../stores/use-call-script-store";
 
-const recoveredSpecs = new WeakMap<ChannelModel, VideoRelaySpec | null>();
-
-export function cachedUseGoodAIVideoSpec(model: ChannelModel | undefined) {
-    return model?.videoSpec ?? (model ? recoveredSpecs.get(model) ?? undefined : undefined);
-}
+export { cachedUseGoodAIVideoSpec } from "../../lib/model-utils";
 
 /** 与实际调用路由一致：仅主站脚本或浏览器可恢复到主站的默认脚本使用目录。 */
 export function getUseGoodAIVideoCatalog(model: ChannelModel | undefined) {
@@ -21,7 +17,7 @@ export function getUseGoodAIVideoCatalog(model: ChannelModel | undefined) {
     const script = model?.scriptId ?? defaultScript;
     if (script && callScriptSource(script) !== "builtin") return { spec: undefined, resolved: false, mainRelay: false, candidate: false };
     const spec = script === "usegoodai-video" || (network?.kind === "browser" && script === defaultScript && callScriptSource("usegoodai-video") === "builtin") ? cachedUseGoodAIVideoSpec(model) : undefined;
-    return { spec, resolved: Boolean(model?.videoSpec) || Boolean(model && recoveredSpecs.has(model)), mainRelay: script === "usegoodai-video" || Boolean(spec), candidate: model?.capability === "video" && network?.kind === "browser" && (script === "usegoodai-video" || script === defaultScript) };
+    return { spec, resolved: Boolean(model?.videoSpec) || Boolean(model && recoveredVideoSpecs.has(model)), mainRelay: script === "usegoodai-video" || Boolean(spec), candidate: model?.capability === "video" && network?.kind === "browser" && (script === "usegoodai-video" || script === defaultScript) };
 }
 
 /** 仅普通网页生成使用；任务重试和直接模型插件调用保持原用途。 */
@@ -42,8 +38,7 @@ export async function readUseGoodAIVideoSpec(call: ModelCall, signal?: AbortSign
     const target = findModelGroup(useConfigStore.getState().config.channels, call.groupId);
     const model = target?.group.models.find((item) => item.name === call.model);
     if (!target || !model || target.group.apiKey !== call.apiKey) throw new ModelExecutionError("MODEL_CONFIG_MISSING");
-    if (model.videoSpec) return model.videoSpec;
-    if (recoveredSpecs.has(model)) return recoveredSpecs.get(model) ?? undefined;
+    if (model.videoSpec || recoveredVideoSpecs.has(model)) return cachedUseGoodAIVideoSpec(model);
     if (isUseGoodAIManagedId(call.groupId)) {
         const account = getUseGoodAIAccountSignal();
         signal = signal ? AbortSignal.any([signal, account]) : account;
@@ -51,14 +46,20 @@ export async function readUseGoodAIVideoSpec(call: ModelCall, signal?: AbortSign
         signal.throwIfAborted();
     }
     let specs: ReadonlyMap<string, VideoRelaySpec> | undefined;
-    try { await channels.listModels(target.channel, target.group, "openai", signal, (value) => { specs = value; }); }
+    let unverified: ReadonlySet<string> | undefined;
+    let complete = true;
+    try { await channels.listModels(target.channel, target.group, "openai", signal, (value, unresolved, full = true) => { specs = value; unverified = unresolved; complete = full; }); }
     catch { signal?.throwIfAborted(); throw new ModelExecutionError("SCRIPT_REFERENCE_IMAGE_LIMIT", "暂时无法核实模型的参考图规格，请重试。"); }
     signal?.throwIfAborted();
     const current = findModelGroup(useConfigStore.getState().config.channels, call.groupId);
     if (!current || current.group.apiKey !== call.apiKey) throw new ModelExecutionError("MODEL_CONFIG_MISSING");
+    const currentModel = current.group.models.find((item) => item.name === call.model);
+    if (currentModel?.videoSpec || currentModel && recoveredVideoSpecs.has(currentModel)) return cachedUseGoodAIVideoSpec(currentModel);
+    if (currentModel !== model) throw new ModelExecutionError("MODEL_PARAMETER_INVALID", "模型目录已更新，请重新生成以核实当前规格。");
     if (!specs) throw new ModelExecutionError("SCRIPT_REFERENCE_IMAGE_LIMIT", "主站视频规格暂不可用，请稍后重试。");
     const spec = specs.get(call.model);
-    recoveredSpecs.set(model, spec ?? null);
+    if (!spec && (!complete || unverified?.has(call.model))) throw new ModelExecutionError("SCRIPT_REFERENCE_IMAGE_LIMIT", "主站视频规格暂不可用，请稍后重试。");
+    recoveredVideoSpecs.set(model, spec ?? null);
     return spec;
 }
 

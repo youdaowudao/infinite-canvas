@@ -2,6 +2,24 @@ import type { ChannelModel, VideoRelaySpec } from "@infinite-canvas/shared/chann
 import type { CallScript, ModelCapability } from "@infinite-canvas/shared/models";
 import { builtinCallScripts } from "@infinite-canvas/model-runtime/call-scripts/builtin";
 
+// 按需取得的目录与该次连接的模型对象关联。明确的目录刷新同样更新此缓存。
+export const recoveredVideoSpecs = new WeakMap<ChannelModel, VideoRelaySpec | null>();
+
+export function cachedUseGoodAIVideoSpec(model: ChannelModel | undefined) {
+    if (!model) return;
+    return recoveredVideoSpecs.has(model) ? recoveredVideoSpecs.get(model) ?? undefined : model.videoSpec;
+}
+
+export function preserveRecoveredVideoSpec(model: ChannelModel, source = model): ChannelModel {
+    const spec = cachedUseGoodAIVideoSpec(source);
+    if (spec) return spec === model.videoSpec ? model : { ...model, videoSpec: spec };
+    if (recoveredVideoSpecs.has(source) && model.videoSpec) {
+        const { videoSpec: _previous, ...existing } = model;
+        return existing;
+    }
+    return model;
+}
+
 const VIDEO_KEYWORDS = ["video", "sora", "veo", "kling", "hailuo", "seedance", "vidu", "runway", "luma", "pixverse", "gemini-omni", "即梦", "可灵", "海螺"];
 const AUDIO_KEYWORDS = ["audio", "tts", "speech", "voice", "music", "sound", "suno", "lyria"];
 const IMAGE_KEYWORDS = ["seedream", "gpt-image", "image", "dall-e", "dalle", "imagen", "flux", "sdxl", "stable-diffusion", "midjourney", "t2i", "i2i", "nano-banana", "nano_banana", "nano banana", "nanobanana"];
